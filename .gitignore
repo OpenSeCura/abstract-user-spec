@@ -1,0 +1,21 @@
+# Coq build artifacts
+*.aux
+.*.aux
+*.v.d
+*.glob
+*.vo
+*.vok
+*.vos
+*.cache
+.*.cache
+Makefile.coq
+Makefile.coq.*
+.Makefile.coq.*
+.coqdeps.d
+
+# Editor backup files
+*~
+.*.sw?
+
+# Mac stuff
+.DS_STORE

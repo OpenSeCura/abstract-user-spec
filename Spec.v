@@ -1,0 +1,320 @@
+From Stdlib Require Import List Bool.
+Set Primitive Projections.
+
+Abbreviation EqDecider f := (forall x y, BoolSpec (x = y) (x <> y) (f x y)).
+
+(* Basic permissions. Sealing and unsealing are not permissions: they are
+   the (non-empty) sets of keys a cap holds. *)
+Module Perm.
+  Inductive t :=
+  | Exec
+  | System
+  | Load       (* load bytes *)
+  | Store      (* store bytes *)
+  | LoadCap    (* useful only with Load: to read a cap (i.e., the tag) *)
+  | StoreCap.  (* useful only with Store: to write a cap (i.e., the tag) *)
+  Scheme Equality for t.
+End Perm.
+
+(* A cap X can be stored through a cap Y only if some label is both in
+   X's canBeStored and in Y's canStore. *)
+Module Label.
+  Inductive t :=
+  | Local
+  | Global.
+  Scheme Equality for t.
+End Label.
+
+Class MachineParams := {
+    CAPSIZE_BYTES : nat;
+
+    Byte : Type;
+
+    (* Sealing keys *)
+    Key : Type;
+
+    (* A byte address *)
+    Addr : Type;
+    Addr_eqb : Addr -> Addr -> bool;
+    Addr_eq_dec : EqDecider Addr_eqb;
+
+    (* The address of a cap-sized, cap-aligned memory region;
+       tags are per CapAddr *)
+    CapAddr : Type;
+    CapAddr_eqb : CapAddr -> CapAddr -> bool;
+    CapAddr_eq_dec : EqDecider CapAddr_eqb;
+
+    (* The cap-aligned memory region a byte lies in *)
+    toCapAddr : Addr -> CapAddr;
+    (* The byte addresses of that region, in order *)
+    capAddrBytes : CapAddr -> list Addr;
+    capAddrBytes_spec : forall a ca, In a (capAddrBytes ca) <-> toCapAddr a = ca;
+    capAddrBytes_len : forall ca, length (capAddrBytes ca) = CAPSIZE_BYTES
+  }.
+
+Section Machine.
+  Context {machineParams : MachineParams}.
+
+  (* The part of a cap that load attenuation masks. *)
+  Record Rights := {
+      perms : Perm.t -> bool;
+      canStore : Label.t -> bool;    (* labels of caps that can be stored through this cap *)
+      canBeStored : Label.t -> bool  (* labels this cap can be stored under *)
+    }.
+
+  (* The authority of a cap: every field can only shrink. *)
+  Record CapInfo := {
+      rights : Rights;
+      keep : Rights;         (* caps loaded through this cap have their
+                                rights and keep masked by this *)
+      sealK : Key -> bool;   (* keys this cap can seal with *)
+      unsealK : Key -> bool; (* keys this cap can unseal *)
+      addrs : Addr -> bool   (* bounds *)
+    }.
+
+  (* The cursor carries no authority and may be outside addrs.
+     Only an Unsealed cap confers authority: matching on Unsealed is the
+     only way to get at a CapInfo to use it.
+     A Sealed cap is immutable, and not attenuated when loaded. *)
+  Inductive Cap :=
+  | Unsealed (cursor : Addr) (info : CapInfo)
+  | Sealed (k : Key) (cursor : Addr) (info : CapInfo).
+
+  (* ---------------------------------------------------------------- *)
+  (* Order: a cap's authority can only go down                         *)
+  (* ---------------------------------------------------------------- *)
+
+  Definition SubsetB [A] (f g : A -> bool) := forall x, f x = true -> g x = true.
+  Definition meetB [A] (f g : A -> bool) : A -> bool := fun x => f x && g x.
+
+  Record Rights_le (r1 r2 : Rights) : Prop := {
+      permsLe : SubsetB r1.(perms) r2.(perms);
+      canStoreLe : SubsetB r1.(canStore) r2.(canStore);
+      canBeStoredLe : SubsetB r1.(canBeStored) r2.(canBeStored)
+    }.
+
+  Record CapInfo_le (i1 i2 : CapInfo) : Prop := {
+      rightsLe : Rights_le i1.(rights) i2.(rights);
+      keepLe : Rights_le i1.(keep) i2.(keep);
+      sealKLe : SubsetB i1.(sealK) i2.(sealK);
+      unsealKLe : SubsetB i1.(unsealK) i2.(unsealK);
+      addrsLe : SubsetB i1.(addrs) i2.(addrs)
+    }.
+
+  (* Extensional equality of the sets in info *)
+  Definition CapInfo_equiv (i1 i2 : CapInfo) : Prop :=
+    CapInfo_le i1 i2 /\ CapInfo_le i2 i1.
+
+  Definition Rights_meet (r1 r2 : Rights) : Rights :=
+    {| perms := meetB r1.(perms) r2.(perms);
+       canStore := meetB r1.(canStore) r2.(canStore);
+       canBeStored := meetB r1.(canBeStored) r2.(canBeStored) |}.
+
+  (* ---------------------------------------------------------------- *)
+  (* Helpers                                                           *)
+  (* ---------------------------------------------------------------- *)
+
+  Definition hasPerm (i : CapInfo) (p : Perm.t) : Prop := i.(rights).(perms) p = true.
+
+  Definition coversCapAddr (i : CapInfo) (ca : CapAddr) : Prop :=
+    forall a, In a (capAddrBytes ca) -> i.(addrs) a = true.
+
+  (* Load attenuation: mask rights and keep (so the masking is deep) *)
+  Definition attenuate (k : Rights) (i : CapInfo) : CapInfo :=
+    {| rights := Rights_meet k i.(rights);
+       keep := Rights_meet k i.(keep);
+       sealK := i.(sealK);
+       unsealK := i.(unsealK);
+       addrs := i.(addrs) |}.
+
+  (* Sealed caps are loaded as is *)
+  Definition attenuateCap (auth : CapInfo) (c : Cap) : Cap :=
+    match c with
+    | Unsealed cu i => Unsealed cu (attenuate auth.(keep) i)
+    | Sealed _ _ _ => c
+    end.
+
+  (* The labels a cap can be stored under. This is the one property of a
+     sealed cap's contents that a rule (the store check) looks at. *)
+  Definition capCanBeStored (c : Cap) : Label.t -> bool :=
+    match c with
+    | Unsealed _ i | Sealed _ _ i => i.(rights).(canBeStored)
+    end.
+End Machine.
+
+(* The machine state only ever holds bytes and tags. A Cap is a view of
+   tagged bytes; there is no encoder. *)
+Class CapDecode `{MachineParams} := {
+    decode : list Byte -> Cap
+  }.
+
+Section Memory.
+  Context {machineParams : MachineParams} {capDecode : CapDecode}.
+
+  Definition Bytes := list Byte.
+
+  Record Memory := {
+      readByte : Addr -> Byte;
+      readTag : CapAddr -> bool
+    }.
+
+  Definition readCapBytes (mem : Memory) (ca : CapAddr) : Bytes :=
+    map mem.(readByte) (capAddrBytes ca).
+
+  Definition readCap (mem : Memory) (ca : CapAddr) : option Cap :=
+    if mem.(readTag) ca then Some (decode (readCapBytes mem ca)) else None.
+
+  Section CurrMemory.
+    Variable mem : Memory.
+
+    (* One-step derivations: z is obtained from y (using authority x) *)
+    Section CapStep.
+      Variable x y z : Cap.
+
+      (* Unsealed: cursor is free, info can only shrink. Sealed: immutable. *)
+      Definition Restrict : Prop :=
+        match y with
+        | Unsealed _ i => exists cu' i', z = Unsealed cu' i' /\ CapInfo_le i' i
+        | Sealed k cu i => exists i', z = Sealed k cu i' /\ CapInfo_equiv i' i
+        end.
+
+      (* z is y loaded from memory through x *)
+      Definition LoadCap : Prop :=
+        exists cx a ca, x = Unsealed cx a /\
+                       hasPerm a Perm.Load /\ hasPerm a Perm.LoadCap /\
+                       coversCapAddr a ca /\
+                       readCap mem ca = Some y /\
+                       z = attenuateCap a y.
+
+      (* z is y sealed with a key of x *)
+      Definition Seal : Prop :=
+        exists cx a k cy i, x = Unsealed cx a /\
+                              a.(sealK) k = true /\
+                              y = Unsealed cy i /\
+                              z = Sealed k cy i.
+
+      (* z is y unsealed with a key of x *)
+      Definition Unseal : Prop :=
+        exists cx a k cy i, x = Unsealed cx a /\
+                              a.(unsealK) k = true /\
+                              y = Sealed k cy i /\
+                              z = Unsealed cy i.
+    End CapStep.
+
+    Section Reachable.
+      (* The caps held directly (e.g. in registers) *)
+      Variable origSet : Cap -> Prop.
+
+      Inductive ReachableCap : Cap -> Prop :=
+      | Refl c (inPf : origSet c) : ReachableCap c
+      | StepRestrict y (yPf : ReachableCap y) z (yz : Restrict y z) : ReachableCap z
+      | StepLoadCap x (xPf : ReachableCap x) y z (xyz : LoadCap x y z) : ReachableCap z
+      | StepSeal x (xPf : ReachableCap x) y (yPf : ReachableCap y) z (xyz : Seal x y z)
+        : ReachableCap z
+      | StepUnseal x (xPf : ReachableCap x) y (yPf : ReachableCap y) z (xyz : Unseal x y z)
+        : ReachableCap z.
+
+      (* Address a is accessible with permission p *)
+      Definition ReachableAddr (a : Addr) (p : Perm.t) : Prop :=
+        exists cu i, ReachableCap (Unsealed cu i) /\
+                       hasPerm i p /\ i.(addrs) a = true.
+
+      (* What a step may do to memory *)
+      Section UpdMem.
+        Variable mem' : Memory.
+
+        (* Denoting an unchanged cap *)
+        Definition SameCapAddr (ca : CapAddr) : Prop :=
+          mem.(readTag) ca = mem'.(readTag) ca /\
+            forall a, In a (capAddrBytes ca) -> mem.(readByte) a = mem'.(readByte) a.
+
+        (* i authorises storing the cap d at ca *)
+        Definition StoreCapAuth (i : CapInfo) (ca : CapAddr) (d : Cap) : Prop :=
+          hasPerm i Perm.Store /\ hasPerm i Perm.StoreCap /\
+            coversCapAddr i ca /\
+            exists l, i.(rights).(canStore) l = true /\
+                        capCanBeStored d l = true.
+
+        (* A tagged region is either untouched, or holds a reachable cap
+           stored through a reachable authority that passes the label
+           check. In particular, changing any byte of a cap clears its tag. *)
+        Definition ValidMemCapUpdate : Prop :=
+          forall ca d, readCap mem' ca = Some d ->
+                       SameCapAddr ca \/
+                         (ReachableCap d /\
+                            exists cu i, ReachableCap (Unsealed cu i) /\
+                                           StoreCapAuth i ca d).
+
+        (* A byte changes only through Store *)
+        Definition ValidMemDataUpdate : Prop :=
+          forall a, mem.(readByte) a = mem'.(readByte) a \/ ReachableAddr a Perm.Store.
+
+        (* A tag is cleared only through Store on some byte of its region *)
+        Definition ValidMemTagRemoval : Prop :=
+          forall ca, mem.(readTag) ca = true ->
+                     mem'.(readTag) ca = true \/
+                       exists a, In a (capAddrBytes ca) /\ ReachableAddr a Perm.Store.
+
+        Definition ValidMemUpdate : Prop :=
+          ValidMemCapUpdate /\ ValidMemDataUpdate /\ ValidMemTagRemoval.
+      End UpdMem.
+    End Reachable.
+  End CurrMemory.
+
+  (* ---------------------------------------------------------------- *)
+  (* Sanity: the definitions are monotone                              *)
+  (* ---------------------------------------------------------------- *)
+
+  Lemma SubsetB_refl [A] (f : A -> bool) : SubsetB f f.
+  Proof. intros x h; exact h. Qed.
+
+  Lemma meetB_le_r [A] (f g : A -> bool) : SubsetB (meetB f g) g.
+  Proof. intros x h; apply andb_true_iff in h; apply h. Qed.
+
+  Lemma Rights_le_refl r : Rights_le r r.
+  Proof. constructor; apply SubsetB_refl. Qed.
+
+  Lemma CapInfo_le_refl i : CapInfo_le i i.
+  Proof. constructor; try apply Rights_le_refl; apply SubsetB_refl. Qed.
+
+  Lemma Rights_meet_le_r k r : Rights_le (Rights_meet k r) r.
+  Proof. constructor; apply meetB_le_r. Qed.
+
+  Lemma attenuate_le k i : CapInfo_le (attenuate k i) i.
+  Proof. constructor; try apply Rights_meet_le_r; apply SubsetB_refl. Qed.
+
+  (* Loading never yields more than restricting what was stored *)
+  Lemma attenuateCap_Restrict a y : Restrict y (attenuateCap a y).
+  Proof.
+    destruct y as [cu i | k cu i]; cbn.
+    - exists cu, (attenuate (keep a) i). split; [reflexivity | apply attenuate_le].
+    - exists i. split; [reflexivity | split; apply CapInfo_le_refl].
+  Qed.
+
+  Lemma readCap_same mem mem' ca :
+    SameCapAddr mem mem' ca -> readCap mem ca = readCap mem' ca.
+  Proof.
+    intros [ht hb]. unfold readCap, readCapBytes.
+    rewrite ht. rewrite (map_ext_in _ _ _ hb). reflexivity.
+  Qed.
+
+  (* Capability monotonicity: a valid memory update does not make any new
+     cap reachable from the same set of held caps. *)
+  Theorem ReachableCap_mono mem origSet mem' :
+    ValidMemCapUpdate mem origSet mem' ->
+    forall c, ReachableCap mem' origSet c -> ReachableCap mem origSet c.
+  Proof.
+    intros hv c h.
+    induction h as [c inPf | y _ IHy z yz | x _ IHx y z xyz
+                   | x _ IHx y _ IHy z xyz | x _ IHx y _ IHy z xyz].
+    - apply Refl; assumption.
+    - eapply StepRestrict; eassumption.
+    - destruct xyz as (cx & a & ca & hauth & hl & hlc & hcov & hrd & ->).
+      destruct (hv ca y hrd) as [hsame | [hreach _]].
+      + apply StepLoadCap with (x := x) (y := y); [exact IHx |].
+        exists cx, a, ca. rewrite (readCap_same _ _ _ hsame). auto 10.
+      + apply StepRestrict with (y := y); [exact hreach | apply attenuateCap_Restrict].
+    - exact (StepSeal _ _ x IHx y IHy z xyz).
+    - exact (StepUnseal _ _ x IHx y IHy z xyz).
+  Qed.
+End Memory.
