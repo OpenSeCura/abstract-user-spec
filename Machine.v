@@ -255,8 +255,11 @@ Section Machine.
          the later rules). *)
       readFaultContext : Memory -> Addr -> CapInfo -> option FaultContext;
 
-      (* One instruction of ordinary code: new global registers, new
-         memory, new thread, outcome. It does not see globalSysRegs. *)
+      (* One instruction: new global registers, new memory, new thread,
+         outcome. It does not see globalSysRegs. Every instruction a
+         thread executes is one of these. The system's own code is not
+         modelled as instructions: what it does is given by the system
+         transitions (SysStep), each as one atomic step. *)
       exec : Bytes -> Memory -> Thread ->
              Bytes -> Memory -> Thread -> Outcome -> Prop
     }.
@@ -752,8 +755,10 @@ Section Machine.
   (* What any instruction semantics must satisfy                      *)
   (* ---------------------------------------------------------------- *)
 
-  (* For every instruction:
-     - the trusted-stack register and sysRegs are unchanged;
+  (* For every instruction (every exec; system transitions are not
+     instructions, see Layout):
+     - the trusted-stack register and sysRegs are unchanged. Only system
+       transitions change them;
      - memory changes only as the caps held before allow (ValidMemUpdate);
      - every cap in the new registers is data-reachable (ReachableCap)
        from the caps held before;
