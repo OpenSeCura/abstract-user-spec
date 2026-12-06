@@ -1,2 +1,6 @@
 -Q . AbstractUserSpec
-Spec.v
+Caps.v
+Machine.v
+ThreadInvariant.v
+ThreadIsolation.v
+ThreadInvariantPreserved.v

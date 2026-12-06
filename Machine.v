@@ -1,0 +1,707 @@
+From Stdlib Require Import List Bool.
+Import ListNotations.
+From AbstractUserSpec Require Import Caps.
+Set Primitive Projections.
+
+(* ------------------------------------------------------------------ *)
+(* Values                                                               *)
+(* ------------------------------------------------------------------ *)
+
+Section Values.
+  Context {machineParams : MachineParams} {capDecode : CapDecode}.
+
+  (* What a register holds: cap-sized bytes and a tag *)
+  Record Val := {
+      valBytes : Bytes;
+      valTag : bool
+    }.
+
+  (* How a Val is viewed: a cap if tagged, plain bytes otherwise *)
+  Definition CapOrBytes := (Cap + Bytes)%type.
+
+  Definition viewVal (v : Val) : CapOrBytes :=
+    if v.(valTag) then inl (decode v.(valBytes)) else inr v.(valBytes).
+End Values.
+
+(* Why a compartment call did not complete normally *)
+Inductive CallError :=
+| NotEnoughStack          (* the callee needs more stack than is left *)
+| NotEnoughTrustedStack   (* no room for another frame *)
+| CompartmentFail.        (* forced return: the callee, or a misbehaving
+                             caller, was unwound *)
+
+Class SystemParams `{CapDecode} := {
+    Reg : Type;
+
+    (* A thread's system registers other than its trusted-stack register
+       (for example MEPCC in CHERIoT). These are per thread, and may hold
+       caps. The spec never looks inside. *)
+    SysRegs : Type;
+
+    (* The system registers shared by all threads (for example MTCC in
+       CHERIoT). They may hold caps. The spec never looks inside. *)
+    GlobalSysRegs : Type;
+
+    (* stackExtend cu a: a is on the side of the stack pointer cu into
+       which the stack extends, i.e. the unused side *)
+    stackExtend : Addr -> Addr -> bool;
+
+    zeroByte : Byte;
+
+    (* Seals references to export-table entries; only the system unseals it *)
+    exportKey : DataKey;
+
+    (* Maximum number of faults handled in one compartment call *)
+    maxFaults : nat;
+
+    (* Maximum number of return values (for RISCV, CHERI, CHERIoT, it is 2) *)
+    maxRetVals : nat;
+
+    (* How many registers there are of each kind. These are fixed by the
+       machine: no step changes them. *)
+    numArgRegs : nat;      (* argument/return registers *)
+    numCalleeSaved : nat;  (* registers a function must preserve *)
+    numScratch : nat;      (* every other ordinary register *)
+
+    (* A stackful handler is passed three values *)
+    numArgRegs_min : 3 <= numArgRegs;
+
+    (* Stack space needed to spill a FaultContext for a stackful handler *)
+    contextSize : nat;
+
+    (* The value a caller receives for each kind of failure *)
+    errorCode : CallError -> Bytes;
+
+    (* Whether a handler's result, an integer code, asks to install a
+       context (as opposed to unwinding) *)
+    isInstall : Bytes -> bool;
+
+    (* The addresses of the system's own code.
+
+       When the system starts a callee or a handler, it gives that code a
+       return address: a cap sealed with RetSentry. Jumping to it is how
+       the code returns to the system. In an implementation that cap
+       points into the system's code.
+
+       The system's code is not modelled here (the system is the atomic
+       transitions below), so the spec cannot say exactly what the return
+       address seals. It cannot leave it open either: a thread can jump
+       to a sentry, and what it seals then becomes the program counter,
+       so an unconstrained return address could cover another thread's
+       stack. This region is the constraint: the return address seals a
+       cap covering only sysCode. *)
+    sysCode : Addr -> bool
+  }.
+
+Section Machine.
+  Context `{systemParams : SystemParams}.
+
+  (* ---------------------------------------------------------------- *)
+  (* State: only memory and registers                                  *)
+  (* ---------------------------------------------------------------- *)
+
+  Record Thread := {
+      regs : Reg -> Val;       (* ordinary registers *)
+      pc : Val;                (* program counter cap *)
+      (* The next two are usable only with the System permission, so
+         ordinary code cannot read them *)
+      trustedStackCapReg : Val;  (* cap to this thread's trusted stack
+                                    (MTDC in CHERIoT) *)
+      sysRegs : SysRegs          (* the rest; may hold caps; only system
+                                    transitions change sysRegs *)
+    }.
+
+  (* Every cap in the system is in memory, in a thread's registers (its
+     ordinary registers, its program counter, its trusted-stack register
+     or its sysRegs), or in globalSysRegs. Only system transitions change
+     sysRegs and globalSysRegs. *)
+  Record State := {
+      mem : Memory;
+      (* Shared by all threads; plain bytes (for example the cycle
+         counter); any instruction may read and change them *)
+      globalRegs : Bytes;
+      (* Shared by all threads; may hold caps; ordinary code does not see
+         them, and only system transitions change them *)
+      globalSysRegs : GlobalSysRegs;
+      threads : list Thread
+    }.
+
+  (* ---------------------------------------------------------------- *)
+  (* Views: what we reason with. Each is read out of the state; where  *)
+  (* each quantity lives (a register, the stack, the trusted stack)    *)
+  (* is the reader's business.                                         *)
+  (* ---------------------------------------------------------------- *)
+
+  (* What is saved across a compartment call and restored on return.
+     Used for the running code's own (RegContext.crossCompartmentSaves)
+     and for each suspended caller's (Frame.saved). *)
+  Record CrossCompartmentSaves := {
+      stackPtr : CapOrBytes;
+      globalsPtr : CapOrBytes;
+      retAddr : CapOrBytes;
+      calleeSaved : list CapOrBytes  (* the registers a function must preserve *)
+    }.
+
+  (* The compartment-level part (header) of an export table *)
+  Record CompartmentHeader := {
+      code : Cap;
+      globals : Cap;
+      handler : option Addr;          (* stackful error handler *)
+      stacklessHandler : option Addr  (* stackless error handler *)
+    }.
+
+  (* One exported function of a compartment *)
+  Record EntryPoint := {
+      entryAddr : Addr;   (* where execution starts, within the compartment's code *)
+      numArgs : nat;      (* argument values used; the call clears the rest *)
+      stackNeeded : nat   (* stack size the function needs, in bytes *)
+    }.
+
+  (* One per compartment call in progress *)
+  Record Frame := {
+      saved : CrossCompartmentSaves; (* the caller's, restored on return *)
+      callee : CompartmentHeader;    (* the callee compartment header *)
+      faults : nat;                  (* faults handled so far in this call *)
+      handling : bool                (* true while a handler runs *)
+    }.
+
+  (* A thread's ordinary registers, grouped by what a compartment call
+     or return does with each *)
+  Record RegContext := {
+      (* What belongs to the compartment running now: its stack pointer,
+         globals pointer, return address and callee-saved registers. A
+         compartment call copies these into a new Frame and gives the
+         callee fresh ones; a return puts them back. *)
+      crossCompartmentSaves : CrossCompartmentSaves;
+
+      (* The argument registers, which also carry return values. A call
+         passes the first numArgs to the callee and clears the rest; a
+         return passes the first maxRetVals back and clears the rest.
+         The callee must itself clear any of those maxRetVals registers
+         it does not use for a return value: the system does not. This
+         follows CHERIoT's ABI and is subject to change. *)
+      argsRets : list CapOrBytes;
+
+      (* Every other ordinary register: temporaries, cleared on a
+         compartment call and on a return *)
+      scratch : list CapOrBytes
+    }.
+
+  (* A thread, as the rules see it: its program counter, its registers
+     and its trusted stack. *)
+  Record ThreadView := {
+      (* The program counter cap *)
+      pcc : CapOrBytes;
+
+      regContext : RegContext;
+
+      (* One frame per compartment call in progress, innermost first.
+         Read out of the thread's trusted stack. Call pushes a frame,
+         Return pops it *)
+      trustedStack : list Frame
+    }.
+
+  (* What a stackful handler is given about the faulting code *)
+  Record FaultContext := {
+      faultPc : Addr;        (* only the address: the handler gets no cap to it *)
+      faultRegs : RegContext
+    }.
+
+  (* What an instruction did *)
+  Inductive Outcome :=
+  | Normal
+  | LibraryCall
+  | LibraryReturn
+  | CompartmentCall (entryRef : Cap)  (* the exportKey-sealed reference supplied *)
+  | CompartmentReturn
+  | Fault (cause : Bytes) (value : Bytes).
+
+  (* The readers, and the instruction semantics. None fixes a layout or
+     an instruction set. *)
+  Class Layout := {
+      viewThread : Memory -> Thread -> ThreadView;
+
+      (* Resolve a reference to an export-table entry *)
+      readEntry : Memory -> Cap -> option (CompartmentHeader * EntryPoint);
+
+      (* Read a spilled FaultContext from memory through an unsealed cap,
+         given as its cursor and authority, so a sealed cap cannot be
+         passed. The cap must point to a stack (and that is enforced by
+         the later rules). *)
+      readFaultContext : Memory -> Addr -> CapInfo -> option FaultContext;
+
+      (* One instruction of ordinary code: new global registers, new
+         memory, new thread, outcome. It does not see globalSysRegs. *)
+      exec : Bytes -> Memory -> Thread ->
+             Bytes -> Memory -> Thread -> Outcome -> Prop
+    }.
+  Context {layout : Layout}.
+
+  (* ---------------------------------------------------------------- *)
+  (* Helpers                                                           *)
+  (* ---------------------------------------------------------------- *)
+
+  Definition zeroVal : CapOrBytes := inr (repeat zeroByte CAPSIZE_BYTES).
+
+  Definition cleared (l : list CapOrBytes) : list CapOrBytes :=
+    repeat zeroVal (length l).
+
+  (* Keep the first n, clear the rest *)
+  Definition keepFirstZeroRest (n : nat) (l : list CapOrBytes) : list CapOrBytes :=
+    firstn n l ++ repeat zeroVal (length l - n).
+
+  (* Set the first few, clear the rest *)
+  Definition withPrefix (pre l : list CapOrBytes) : list CapOrBytes :=
+    pre ++ repeat zeroVal (length l - length pre).
+
+  Definition savedList (s : CrossCompartmentSaves) : list CapOrBytes :=
+    s.(stackPtr) :: s.(globalsPtr) :: s.(retAddr) :: s.(calleeSaved).
+
+  Definition regList (r : RegContext) : list CapOrBytes :=
+    savedList r.(crossCompartmentSaves) ++ r.(argsRets) ++ r.(scratch).
+
+  (* The caps in a thread's ordinary registers, without the program
+     counter *)
+  Definition heldNonPccRegs (v : ThreadView) (c : Cap) : Prop :=
+    In (inl c) (regList v.(regContext)).
+
+  (* The caps ordinary code holds directly: its ordinary registers and
+     its program counter. The system registers are not included. *)
+  Definition heldAllRegs (v : ThreadView) (c : Cap) : Prop :=
+    v.(pcc) = inl c \/ heldNonPccRegs v c.
+
+  (* Only stack memory is covered by a cap that can store Local caps *)
+  Definition StackCap (x : CapOrBytes) (cu : Addr) (i : CapInfo) : Prop :=
+    x = inl (Unsealed cu i) /\ i.(rights).(canStore) Label.Local = true.
+
+  (* The addresses of i on the extendable side of cu *)
+  Definition stackExtendRegion (cu : Addr) (i : CapInfo) : Addr -> bool :=
+    fun a => i.(addrs) a && stackExtend cu a.
+
+  Definition region (x : CapOrBytes) : Addr -> bool :=
+    match x with
+    | inl (Unsealed _ i) => i.(addrs)
+    | _ => fun _ => false
+    end.
+
+  Definition stackExtendRegionSp (x : CapOrBytes) : Addr -> bool :=
+    match x with
+    | inl (Unsealed sp i) => stackExtendRegion sp i
+    | _ => fun _ => false
+    end.
+
+  (* HasRoom r n says the region r contains at least n bytes. *)
+  Definition HasRoom (r : Addr -> bool) (n : nat) : Prop :=
+    exists l, NoDup l /\ length l = n /\ forall a, In a l -> r a = true.
+
+  (* The stack given to a callee: the caller's stack cap, restricted to
+     addresses on the extendable side of the caller's stack pointer *)
+  Definition CalleeStack (callerSp sp' : CapOrBytes) : Prop :=
+    exists cu i cu' i',
+      StackCap callerSp cu i /\
+        sp' = inl (Unsealed cu' i') /\
+        CapInfo_le i' i /\
+        Rights_le i.(rights) i'.(rights) /\ Rights_le i.(keep) i'.(keep) /\
+        SubsetB i'.(addrs) (stackExtendRegion cu i) /\
+        (* The callee's stack pointer starts at the end its stack does not
+           grow from, so that its whole stack is unused: every address of
+           its stack is on the extendable side of cu', *)
+        (forall a, i'.(addrs) a = true -> stackExtend cu' a = true) /\
+        (* and any other address on that side lies beyond its whole stack *)
+        (forall a, stackExtend cu' a = true -> i'.(addrs) a = false ->
+                   forall b, i'.(addrs) b = true -> stackExtend b a = true).
+
+  (* Load attenuation of a value read through i *)
+  Definition attVal (i : CapInfo) (x : CapOrBytes) : CapOrBytes :=
+    match x with
+    | inl c => inl (attenuateCap i c)
+    | inr b => inr b
+    end.
+
+  Definition attSaved (i : CapInfo) (s : CrossCompartmentSaves) : CrossCompartmentSaves :=
+    {| stackPtr := attVal i s.(stackPtr);
+       globalsPtr := attVal i s.(globalsPtr);
+       retAddr := attVal i s.(retAddr);
+       calleeSaved := map (attVal i) s.(calleeSaved) |}.
+
+  Definition attRegs (i : CapInfo) (r : RegContext) : RegContext :=
+    {| crossCompartmentSaves := attSaved i r.(crossCompartmentSaves);
+       argsRets := map (attVal i) r.(argsRets);
+       scratch := map (attVal i) r.(scratch) |}.
+
+  Definition Zeroed (m : Memory) (r : Addr -> bool) : Prop :=
+    forall a, r a = true ->
+              m.(readByte) a = zeroByte /\ m.(readTag) (toCapAddr a) = false.
+
+  Definition SameOutside (m m' : Memory) (r : Addr -> bool) : Prop :=
+    (forall a, r a = false -> m.(readByte) a = m'.(readByte) a) /\
+      (forall ca, (forall a, In a (capAddrBytes ca) -> r a = false) ->
+                  m.(readTag) ca = m'.(readTag) ca).
+
+  (* pc' is the code cap c with its cursor at a *)
+  Definition EnterAt (c : Cap) (a : Addr) (pc' : CapOrBytes) : Prop :=
+    exists cu i i', c = Unsealed cu i /\
+                      pc' = inl (Unsealed a i') /\ CapInfo_equiv i' i.
+
+  (* pc' is where the return address ret leads *)
+  Definition ResumeAt (ret pc' : CapOrBytes) : Prop :=
+    match ret with
+    | inl (Sealed (inl RetSentry) cu i) => pc' = inl (Unsealed cu i)
+    | _ => pc' = zeroVal
+    end.
+
+  (* The return address the system gives the callee or a fault handler *)
+  Definition IsRetToken (x : CapOrBytes) : Prop :=
+    exists cu i,
+      x = inl (Sealed (inl RetSentry) cu i) /\
+        (* it points into the system's code *)
+        SubsetB i.(addrs) sysCode /\
+        (* which, not being a stack, cannot hold Local caps *)
+        i.(rights).(canStore) Label.Local = false.
+
+  Definition pcAddr (x : CapOrBytes) (a : Addr) : Prop :=
+    forall cu i, x = inl (Unsealed cu i) -> a = cu.
+
+  (* ---------------------------------------------------------------- *)
+  (* System transitions, stated on views.                              *)
+  (* trustedStackMem is the thread's trusted stack; (m, v) is before,  *)
+  (* (m', v') after.                                                   *)
+  (* ---------------------------------------------------------------- *)
+
+  Section SysTransitions.
+    Variable trustedStackMem : Addr -> bool.
+    Variable m : Memory.
+    Variable v : ThreadView.
+    Variable m' : Memory.
+    Variable v' : ThreadView.
+
+    (* What the registers hold once the system has started code in the
+       compartment with header comp, at address a, with arguments args':
+       the program counter is comp's code at a, the globals pointer is
+       comp's globals, the return address is the system's, the arguments
+       are args', and the callee-saved and scratch registers are cleared.
+       The stack pointer is not set here: each rule that uses this sets
+       it. Used by a compartment call and by both fault handlers. *)
+    Definition Enter (comp : CompartmentHeader) (a : Addr) (args' : list CapOrBytes) : Prop :=
+      EnterAt comp.(code) a v'.(pcc) /\
+        v'.(regContext).(crossCompartmentSaves).(globalsPtr) = inl comp.(globals) /\
+        IsRetToken v'.(regContext).(crossCompartmentSaves).(retAddr) /\
+        v'.(regContext).(crossCompartmentSaves).(calleeSaved) =
+          cleared v.(regContext).(crossCompartmentSaves).(calleeSaved) /\
+        v'.(regContext).(argsRets) = args' /\
+        v'.(regContext).(scratch) = cleared v.(regContext).(scratch).
+
+    (* --- Compartment call ---------------------------------------- *)
+
+    Definition SysCall (entryRef : Cap) : Prop :=
+      exists rcu ri comp e,
+        entryRef = Sealed (inr exportKey) rcu ri /\
+          readEntry m entryRef = Some (comp, e) /\
+          (* chop: the callee gets only the stack on the extendable side
+             of the caller's pointer *)
+          CalleeStack v.(regContext).(crossCompartmentSaves).(stackPtr)
+            v'.(regContext).(crossCompartmentSaves).(stackPtr) /\
+          HasRoom (region v'.(regContext).(crossCompartmentSaves).(stackPtr)) e.(stackNeeded) /\
+          (* and it is zeroed *)
+          Zeroed m' (region v'.(regContext).(crossCompartmentSaves).(stackPtr)) /\
+          SameOutside m m'
+            (fun a => trustedStackMem a ||
+                        stackExtendRegionSp v.(regContext).(crossCompartmentSaves).(stackPtr) a) /\
+          Enter comp e.(entryAddr) (keepFirstZeroRest e.(numArgs) v.(regContext).(argsRets)) /\
+          v'.(trustedStack) =
+            {| saved := v.(regContext).(crossCompartmentSaves);
+               callee := comp;
+               faults := 0;
+               handling := false |}
+            :: v.(trustedStack).
+
+    (* SysCallFail is the rule for a compartment call that the system
+       refuses. The callee never runs, and the caller carries on with an
+       error code as its result. *)
+    Definition SysCallFail (e : CallError) : Prop :=
+      ResumeAt v.(regContext).(crossCompartmentSaves).(retAddr) v'.(pcc) /\
+        v'.(regContext).(crossCompartmentSaves) = v.(regContext).(crossCompartmentSaves) /\
+        v'.(regContext).(argsRets) = withPrefix [inr (errorCode e)] v.(regContext).(argsRets) /\
+        v'.(regContext).(scratch) = v.(regContext).(scratch) /\
+        v'.(trustedStack) = v.(trustedStack) /\
+        SameOutside m m' trustedStackMem.
+
+    (* --- Return to the caller ------------------------------------ *)
+
+    (* Pop the frame, zero the stack the callee had, restore the caller.
+       forced: the caller gets an error instead of the results. *)
+    Definition SysReturn (forced : bool) : Prop :=
+      exists f rest,
+        v.(trustedStack) = f :: rest /\
+          v'.(trustedStack) = rest /\
+          v'.(regContext).(crossCompartmentSaves) = f.(saved) /\
+          ResumeAt f.(saved).(retAddr) v'.(pcc) /\
+          v'.(regContext).(argsRets) = (if forced
+                       then withPrefix [inr (errorCode CompartmentFail)] v.(regContext).(argsRets)
+                       else keepFirstZeroRest maxRetVals v.(regContext).(argsRets)) /\
+          v'.(regContext).(scratch) = cleared v.(regContext).(scratch) /\
+          Zeroed m' (stackExtendRegionSp f.(saved).(stackPtr)) /\
+          SameOutside m m' (fun a => trustedStackMem a || stackExtendRegionSp f.(saved).(stackPtr) a).
+
+    (* --- Faults -------------------------------------------------- *)
+
+    Definition MayHandle (f : Frame) : Prop :=
+      f.(handling) = false /\ f.(faults) < maxFaults.
+
+    (* markHandling f is the frame f updated to record that a fault handler
+       has just been started for that call. *)
+    Definition markHandling (f : Frame) : Frame :=
+      {| saved := f.(saved);
+         callee := f.(callee);
+         faults := S f.(faults);
+         handling := true |}.
+
+    (* The faulting stack pointer is a stack cap with room for a FaultContext *)
+    Definition StackOk : Prop :=
+      exists cu i, StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i /\
+                     HasRoom (stackExtendRegion cu i) contextSize.
+
+    (* Why SysFaultStackful does not require CalleeStack, and why
+       SysFaultStackless does.
+
+       The stackful handler does not get a new stack. It keeps running on
+       the faulting code's own stack, with the stack pointer moved along
+       to make room for the saved registers.
+
+       The stackful rule says this about the handler's stack pointer:
+
+         StackCap v.(...).(stackPtr) cu i /\                (* the faulting stack pointer *)
+         v'.(...).(stackPtr) = inl (Unsealed cu' i') /\     (* the handler's *)
+         CapInfo_equiv i' i /\                              (* same bounds and rights *)
+         stackExtend cu cu' = true /\                       (* cursor moved into unused stack *)
+         readFaultContext m' cu' i' = Some ctx              (* the saved registers are there *)
+
+       So the cap is the same one, and only the cursor moves. The bounds
+       are not chopped.
+
+       CalleeStack exists to hide stack from code that should not see it,
+       and here there is nothing to hide:
+
+       - Compartment call: the callee is a different compartment, so it
+         must not reach the caller's used stack. The stack is chopped.
+       - Stackful handler: it is the same compartment, inside the same
+         call, handling its own fault. It is entitled to its own used
+         stack, and needs it, both to read the saved registers and to
+         clean up the faulting function's local state.
+
+       The stackless handler uses CalleeStack for a different reason. It
+       is also the same compartment, but it runs when the faulting stack
+       pointer cannot be used. So the system rebuilds the stack this call
+       was given at entry from the caller's saved stack pointer, and
+       CalleeStack is the relation that describes that. *)
+
+    (* Spill the registers on the extendable side of the stack pointer
+       and run the handler with a pointer to them *)
+    Definition SysFaultStackful (cause value : Bytes) : Prop :=
+      exists f rest h cu i cu' i' ctx,
+        v.(trustedStack) = f :: rest /\ MayHandle f /\
+          f.(callee).(handler) = Some h /\
+          StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i /\
+          v'.(regContext).(crossCompartmentSaves).(stackPtr) = inl (Unsealed cu' i') /\
+          CapInfo_equiv i' i /\ stackExtend cu cu' = true /\
+          readFaultContext m' cu' i' = Some ctx /\
+          pcAddr v.(pcc) ctx.(faultPc) /\
+          ctx.(faultRegs) = v.(regContext) /\
+          Enter f.(callee) h
+            (withPrefix [v'.(regContext).(crossCompartmentSaves).(stackPtr); inr cause; inr value]
+               v.(regContext).(argsRets)) /\
+          v'.(trustedStack) = markHandling f :: rest /\
+          SameOutside m m' (fun a => trustedStackMem a || stackExtendRegion cu i a).
+
+    (* No stackful handler, or the stack pointer is unusable: discard the
+       registers and run the stackless handler on this call's stack as of
+       entry (recomputed from the caller's stack pointer; not zeroed) *)
+    Definition SysFaultStackless (cause value : Bytes) : Prop :=
+      exists f rest h,
+        v.(trustedStack) = f :: rest /\ MayHandle f /\
+          f.(callee).(stacklessHandler) = Some h /\
+          (f.(callee).(handler) = None \/ ~ StackOk) /\
+          CalleeStack f.(saved).(stackPtr) v'.(regContext).(crossCompartmentSaves).(stackPtr) /\
+          Enter f.(callee) h (withPrefix [inr cause; inr value] v.(regContext).(argsRets)) /\
+          v'.(trustedStack) = markHandling f :: rest /\
+          SameOutside m m' trustedStackMem.
+
+    (* Double fault, too many faults, or no usable handler *)
+    Definition SysFaultUnwind : Prop :=
+      exists f rest,
+        v.(trustedStack) = f :: rest /\
+          (~ MayHandle f \/
+             ((f.(callee).(handler) = None \/ ~ StackOk) /\
+                f.(callee).(stacklessHandler) = None)) /\
+          SysReturn true.
+
+    Definition SysFault (cause value : Bytes) : Prop :=
+      SysFaultStackful cause value \/ SysFaultStackless cause value \/ SysFaultUnwind.
+
+    (* --- A handler returns --------------------------------------- *)
+
+    (* A fault handler finishes by returning to the system with a result
+       code in its first return register. The code asks for one of two
+       things: install a fault context, i.e. resume the faulting code with
+       the registers that context holds, or unwind to the caller.
+
+       CanInstall says when the install can be carried out. It is checked
+       at the moment the fault handler returns to the system, on the
+       registers and memory as they are then. Its arguments describe the
+       handler at that moment:
+       - cu and i are the cursor and authority of its stack pointer;
+       - ctx is the fault context found at that stack pointer.
+
+       The conditions, in order:
+       1. The first return register holds an integer, not a cap, and that
+          integer is the "install" code.
+       2. The stack pointer is a stack cap: unsealed, and able to store
+          Local caps. So the context is taken from this thread's stack and
+          not from arbitrary memory.
+       3. That cap allows loading caps. The system reads the context
+          through the handler's own stack cap, so it obtains nothing the
+          handler could not have loaded itself.
+       4. A fault context can be read there.
+
+       The context need not be the one the handler was given, nor at the
+       same place: the handler may have edited it or built a new one. If
+       no cu, i and ctx satisfy these conditions, the install is not
+       possible and the call is unwound instead (see SysHandlerReturn). *)
+    Definition CanInstall (cu : Addr) (i : CapInfo) (ctx : FaultContext) : Prop :=
+      (exists b, hd zeroVal v.(regContext).(argsRets) = inr b /\ isInstall b = true) /\
+        StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i /\
+        hasPerm i Perm.Load /\ hasPerm i Perm.LoadCap /\
+        readFaultContext m cu i = Some ctx.
+
+    (* Resume with the context, loaded through the handler's own stack
+       cap. The program counter is rebuilt from the compartment's code. *)
+    Definition SysInstall (f : Frame) (rest : list Frame) : Prop :=
+      exists cu i ctx,
+        CanInstall cu i ctx /\
+          v'.(regContext) = attRegs i ctx.(faultRegs) /\
+          EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) /\
+          v'.(trustedStack) =
+            {| saved := f.(saved); callee := f.(callee);
+               faults := f.(faults); handling := false |} :: rest /\
+          SameOutside m m' trustedStackMem.
+
+    Definition SysHandlerReturn (f : Frame) (rest : list Frame) : Prop :=
+      SysInstall f rest \/
+        ((~ exists cu i ctx, CanInstall cu i ctx) /\ SysReturn true).
+
+    (* A jump to the system's return token. Which return it is depends on
+       the handling flag of the innermost frame: if set, a fault handler
+       running in the current callee is returning; otherwise the callee's
+       function is returning from the compartment call. *)
+    Definition SysCompartmentReturn : Prop :=
+      exists f rest,
+        v.(trustedStack) = f :: rest /\
+          if f.(handling) then SysHandlerReturn f rest else SysReturn false.
+
+    (* Outside the thread's trusted stack, the only caps the system stores
+       are ones the thread already held *)
+    Definition SysStores : Prop :=
+      forall ca d, readCap m' ca = Some d ->
+                   SameCapAddr m m' ca \/
+                     (exists a, In a (capAddrBytes ca) /\ trustedStackMem a = true) \/
+                     heldAllRegs v d.
+
+    (* A system transition: what it stores obeys SysStores, and it is the
+       transition for the instruction's outcome *)
+    Definition SysStep (o : Outcome) : Prop :=
+      SysStores /\
+      match o with
+      | CompartmentCall entryRef =>
+          SysCall entryRef \/
+            (* Callee is never called; caller gets an error *)
+            (exists e, SysCallFail e) \/
+            (* Callee is never called; the caller itself is unwound, and
+               caller's caller gets the error *)
+            SysReturn true
+      | CompartmentReturn => SysCompartmentReturn
+      | Fault cause value => SysFault cause value
+      | Normal | LibraryCall | LibraryReturn => False
+      end.
+  End SysTransitions.
+
+  (* ---------------------------------------------------------------- *)
+  (* The machine                                                      *)
+  (* ---------------------------------------------------------------- *)
+
+  (* A thread's trusted stack memory: what its trusted-stack register covers *)
+  Definition trustedStackRegion (t : Thread) : Addr -> bool :=
+    region (viewVal t.(trustedStackCapReg)).
+
+  Definition entersSystem (o : Outcome) : bool :=
+    match o with
+    | Normal | LibraryCall | LibraryReturn => false
+    | CompartmentCall _ | CompartmentReturn | Fault _ _ => true
+    end.
+
+  (* One step of one thread: an instruction, followed by the system
+     transition if the instruction entered the system *)
+  Inductive ThreadStep (gs : GlobalSysRegs) (g : Bytes) (m : Memory) (t : Thread)
+    : GlobalSysRegs -> Bytes -> Memory -> Thread -> Prop :=
+  | StepUser g' m' t' o
+      (execPf : exec g m t g' m' t' o)
+      (userPf : entersSystem o = false)
+    : ThreadStep gs g m t gs g' m' t'
+  | StepSystem g1 m1 t1 o gs' g' m' t'
+      (execPf : exec g m t g1 m1 t1 o)
+      (trustedStackPf : t'.(trustedStackCapReg) = t1.(trustedStackCapReg))
+      (sysPf : SysStep (trustedStackRegion t1) m1 (viewThread m1 t1) m' (viewThread m' t') o)
+    : ThreadStep gs g m t gs' g' m' t'.
+
+  (* Any thread may step at any time *)
+  Definition Step (s s' : State) : Prop :=
+    exists pre t t' post,
+      s.(threads) = pre ++ t :: post /\
+        ThreadStep s.(globalSysRegs) s.(globalRegs) s.(mem) t
+          s'.(globalSysRegs) s'.(globalRegs) s'.(mem) t' /\
+        s'.(threads) = pre ++ t' :: post.
+
+  (* ---------------------------------------------------------------- *)
+  (* What any reader must satisfy                                     *)
+  (* ---------------------------------------------------------------- *)
+
+  (* Each group of registers has the machine's fixed number of entries *)
+  Definition RegContextWf (r : RegContext) : Prop :=
+    length r.(argsRets) = numArgRegs /\
+      length r.(crossCompartmentSaves).(calleeSaved) = numCalleeSaved /\
+      length r.(scratch) = numScratch.
+
+  (* A thread's view always has well-formed registers. Since every rule
+     states its result as a view, this also holds of what the system
+     transitions produce. *)
+  Definition ViewValid : Prop :=
+    forall m t, RegContextWf (viewThread m t).(regContext).
+
+  (* ---------------------------------------------------------------- *)
+  (* What any instruction semantics must satisfy                      *)
+  (* ---------------------------------------------------------------- *)
+
+  (* For every instruction of ordinary code:
+     - the trusted-stack register and sysRegs are unchanged;
+     - memory changes only as the caps held before allow (ValidMemUpdate);
+     - every cap in the new registers is data-reachable (ReachableCap)
+       from the caps held before;
+     - the new program counter is exec-reachable (ReachableExec) from the
+       caps held before;
+     - if the outcome is CompartmentCall r, then r is data-reachable from
+       the caps held before.
+     "Held before" means in the registers or the program counter before
+     the instruction. So a new register may be derived from the program
+     counter. *)
+  Definition ExecValid : Prop :=
+    forall g m t g' m' t' o,
+      exec g m t g' m' t' o ->
+      t'.(trustedStackCapReg) = t.(trustedStackCapReg) /\
+        t'.(sysRegs) = t.(sysRegs) /\
+        ValidMemUpdate m (heldAllRegs (viewThread m t)) m' /\
+        (forall c, heldNonPccRegs (viewThread m' t') c ->
+                   ReachableCap m (heldAllRegs (viewThread m t)) c) /\
+        (forall c, (viewThread m' t').(pcc) = inl c ->
+                   ReachableExec m (heldAllRegs (viewThread m t)) c) /\
+        (forall r, o = CompartmentCall r ->
+                   ReachableCap m (heldAllRegs (viewThread m t)) r).
+End Machine.

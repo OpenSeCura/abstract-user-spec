@@ -25,13 +25,20 @@ Module Label.
   Scheme Equality for t.
 End Label.
 
+(* Sentries seal executable caps. They are created by the system or by
+   the hardware (a jump-and-link seals its return address with RetSentry),
+   and are unsealed only by jumping to them. *)
+Inductive Sentry :=
+| CallSentry
+| RetSentry.
+
 Class MachineParams := {
     CAPSIZE_BYTES : nat;
 
     Byte : Type;
 
-    (* Sealing keys *)
-    Key : Type;
+    (* Keys that seal data caps *)
+    DataKey : Type;
 
     (* A byte address *)
     Addr : Type;
@@ -55,6 +62,21 @@ Class MachineParams := {
 Section Machine.
   Context {machineParams : MachineParams}.
 
+  (* What a sealed cap is sealed with *)
+  Definition Key := (Sentry + DataKey)%type.
+
+  (* What a cap can seal with. There is no way to seal with RetSentry:
+     only a jump-and-link makes a return sentry. *)
+  Inductive SealKey :=
+  | SealCall
+  | SealData (k : DataKey).
+
+  Definition keyOf (k : SealKey) : Key :=
+    match k with
+    | SealCall => inl CallSentry
+    | SealData k => inr k
+    end.
+
   (* The part of a cap that load attenuation masks. *)
   Record Rights := {
       perms : Perm.t -> bool;
@@ -67,8 +89,9 @@ Section Machine.
       rights : Rights;
       keep : Rights;         (* caps loaded through this cap have their
                                 rights and keep masked by this *)
-      sealK : Key -> bool;   (* keys this cap can seal with *)
-      unsealK : Key -> bool; (* keys this cap can unseal *)
+      sealK : SealKey -> bool;   (* keys this cap can seal with *)
+      unsealK : DataKey -> bool; (* keys this cap can unseal; a sentry is
+                                    unsealed only by jumping to it *)
       addrs : Addr -> bool   (* bounds *)
     }.
 
@@ -186,25 +209,39 @@ Section Memory.
                        readCap mem ca = Some y /\
                        z = attenuateCap a y.
 
-      (* z is y sealed with a key of x *)
+      (* z is y sealed with a key of x. Only executable caps become
+         call sentries. *)
       Definition Seal : Prop :=
         exists cx a k cy i, x = Unsealed cx a /\
                               a.(sealK) k = true /\
                               y = Unsealed cy i /\
-                              z = Sealed k cy i.
+                              (k = SealCall -> hasPerm i Perm.Exec) /\
+                              z = Sealed (keyOf k) cy i.
 
       (* z is y unsealed with a key of x *)
       Definition Unseal : Prop :=
         exists cx a k cy i, x = Unsealed cx a /\
                               a.(unsealK) k = true /\
-                              y = Sealed k cy i /\
+                              y = Sealed (inr k) cy i /\
                               z = Unsealed cy i.
+
+      (* z is the return address made by a jump-and-link from code y *)
+      Definition Link : Prop :=
+        exists cy i cu, y = Unsealed cy i /\
+                          hasPerm i Perm.Exec /\
+                          z = Sealed (inl RetSentry) cu i.
+
+      (* z is what jumping to the sentry y puts in the program counter *)
+      Definition Jump : Prop :=
+        exists s cy i, y = Sealed (inl s) cy i /\ z = Unsealed cy i.
     End CapStep.
 
     Section Reachable.
-      (* The caps held directly (e.g. in registers) *)
+      (* The caps held directly: the registers and the program counter *)
       Variable origSet : Cap -> Prop.
 
+      (* Data reachability: the caps the running code can get into a
+         register *)
       Inductive ReachableCap : Cap -> Prop :=
       | Refl c (inPf : origSet c) : ReachableCap c
       | StepRestrict y (yPf : ReachableCap y) z (yz : Restrict y z) : ReachableCap z
@@ -212,7 +249,16 @@ Section Memory.
       | StepSeal x (xPf : ReachableCap x) y (yPf : ReachableCap y) z (xyz : Seal x y z)
         : ReachableCap z
       | StepUnseal x (xPf : ReachableCap x) y (yPf : ReachableCap y) z (xyz : Unseal x y z)
-        : ReachableCap z.
+        : ReachableCap z
+      | StepLink y (yPf : ReachableCap y) z (yz : Link y z) : ReachableCap z.
+
+      (* Executable reachability: the caps that can become the program
+         counter. The contents of a sentry are reachable only this way:
+         code holding a sentry can run what it seals, but cannot read or
+         write through it. *)
+      Definition ReachableExec (z : Cap) : Prop :=
+        (exists cu i, z = Unsealed cu i /\ hasPerm i Perm.Exec /\ ReachableCap z) \/
+          (exists y, ReachableCap y /\ Jump y z).
 
       (* Address a is accessible with permission p *)
       Definition ReachableAddr (a : Addr) (p : Perm.t) : Prop :=
@@ -306,7 +352,8 @@ Section Memory.
   Proof.
     intros hv c h.
     induction h as [c inPf | y _ IHy z yz | x _ IHx y z xyz
-                   | x _ IHx y _ IHy z xyz | x _ IHx y _ IHy z xyz].
+                   | x _ IHx y _ IHy z xyz | x _ IHx y _ IHy z xyz
+                   | y _ IHy z yz].
     - apply Refl; assumption.
     - eapply StepRestrict; eassumption.
     - destruct xyz as (cx & a & ca & hauth & hl & hlc & hcov & hrd & ->).
@@ -316,5 +363,15 @@ Section Memory.
       + apply StepRestrict with (y := y); [exact hreach | apply attenuateCap_Restrict].
     - exact (StepSeal _ _ x IHx y IHy z xyz).
     - exact (StepUnseal _ _ x IHx y IHy z xyz).
+    - exact (StepLink _ _ y IHy z yz).
+  Qed.
+
+  Theorem ReachableExec_mono mem origSet mem' :
+    ValidMemCapUpdate mem origSet mem' ->
+    forall c, ReachableExec mem' origSet c -> ReachableExec mem origSet c.
+  Proof.
+    intros hv c [(cu & i & -> & hx & hr) | (y & hr & hj)].
+    - left. exists cu, i. repeat split; auto. apply (ReachableCap_mono _ _ _ hv _ hr).
+    - right. exists y. split; auto. apply (ReachableCap_mono _ _ _ hv _ hr).
   Qed.
 End Memory.

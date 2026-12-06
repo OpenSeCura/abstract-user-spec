@@ -1,0 +1,383 @@
+From Stdlib Require Import List Bool Lia.
+Import ListNotations.
+From AbstractUserSpec Require Import Caps Machine ThreadInvariant.
+Set Primitive Projections.
+
+(* Thread isolation: a step of one thread leaves every other thread's
+   memory, and so its view, unchanged.
+
+   The theorem is thread_isolation, at the end of this file. Everything
+   before it is lemmas for its proof. *)
+
+Section ThreadIsolation.
+  Context `{layout : Layout}.
+
+  (* What the theorem is stated about, and what it assumes besides the
+     invariant:
+     - owns: which memory belongs to which thread (see ThreadInvariant.v).
+     - layoutOk: the assumptions about the parameters (LayoutOk in
+       ThreadInvariant.v).
+     - execValid: the assumption about instructions (ExecValid in
+       Machine.v). *)
+  Variable owns : list ThreadOwns.
+  Hypothesis layoutOk : LayoutOk owns.
+  Hypothesis execValid : ExecValid.
+
+  (* ---------------------------------------------------------------- *)
+  (* Lists                                                             *)
+  (* ---------------------------------------------------------------- *)
+
+  Lemma Forall2_In_r [A B] (P : A -> B -> Prop) l1 l2 b :
+    Forall2 P l1 l2 -> In b l2 -> exists a, In a l1 /\ P a b.
+  Proof.
+    intros hf. induction hf as [| x y l1 l2 hxy hf IH]; intros hin.
+    - destruct hin.
+    - destruct hin as [<- | hin].
+      + exists x. split; [left; reflexivity | exact hxy].
+      + destruct (IH hin) as (a & ha & hp). exists a. split; [right; exact ha | exact hp].
+  Qed.
+
+  Lemma Forall2_impl_In [A B] (P Q : A -> B -> Prop) l1 l2 :
+    Forall2 P l1 l2 -> (forall a b, In a l1 -> P a b -> Q a b) -> Forall2 Q l1 l2.
+  Proof.
+    intros hf. induction hf as [| x y l1 l2 hxy hf IH]; intros hq; constructor.
+    - apply hq; [left; reflexivity | exact hxy].
+    - apply IH. intros a b ha. apply hq. right. exact ha.
+  Qed.
+
+  (* Splitting owns the way the threads are split *)
+  Lemma Forall2_split [A B] (P : A -> B -> Prop) l pre t post :
+    Forall2 P l (pre ++ t :: post) ->
+    exists opre o opost,
+      l = opre ++ o :: opost /\ Forall2 P opre pre /\ P o t /\ Forall2 P opost post.
+  Proof.
+    intros hf. apply Forall2_app_inv_r in hf. destruct hf as (opre & l2 & hpre & h2 & ->).
+    inversion h2 as [| o ? opost ? hot hpost]; subst.
+    exists opre, o, opost. auto.
+  Qed.
+
+  Lemma this_In [A] (l pre : list A) o post : l = pre ++ o :: post -> In o l.
+  Proof. intros ->. apply in_elt. Qed.
+
+  Lemma others_In [A] (l pre : list A) o post x :
+    l = pre ++ o :: post -> In x (pre ++ post) -> In x l.
+  Proof.
+    intros -> h. apply in_or_app. apply in_app_or in h.
+    destruct h as [h | h]; [left | right; right]; exact h.
+  Qed.
+
+  (* ---------------------------------------------------------------- *)
+  (* Regions                                                           *)
+  (* ---------------------------------------------------------------- *)
+
+  Lemma SameOn_trans r m1 m2 m3 : SameOn r m1 m2 -> SameOn r m2 m3 -> SameOn r m1 m3.
+  Proof.
+    intros [hb1 ht1] [hb2 ht2]. split.
+    - intros a ha. rewrite (hb1 a ha). exact (hb2 a ha).
+    - intros ca hca. rewrite (ht1 ca hca). exact (ht2 ca hca).
+  Qed.
+
+  Lemma SameOn_sub r r' m m' :
+    (forall a, r' a = true -> r a = true) -> SameOn r m m' -> SameOn r' m m'.
+  Proof.
+    intros hsub [hb ht]. split.
+    - intros a ha. exact (hb a (hsub a ha)).
+    - intros ca (b & hin & hb'). apply ht. exists b. split; [exact hin | exact (hsub b hb')].
+  Qed.
+
+  Lemma same_cell ca a b :
+    In a (capAddrBytes ca) -> In b (capAddrBytes ca) -> toCapAddr a = toCapAddr b.
+  Proof.
+    intros ha hb. apply capAddrBytes_spec in ha. apply capAddrBytes_spec in hb. congruence.
+  Qed.
+
+  Lemma SameOutside_SameOn r r2 m m' :
+    SameOutside m m' r -> Aligned r2 -> (forall a, r2 a = true -> r a = false) ->
+    SameOn r2 m m'.
+  Proof.
+    intros [hb ht] hal hdis. split.
+    - intros a ha. exact (hb a (hdis a ha)).
+    - intros ca (b & hb' & hrb). apply ht. intros a ha. apply hdis.
+      rewrite (hal a b (same_cell ca a b ha hb')). exact hrb.
+  Qed.
+
+  Lemma SameOutside_weaken r r' m m' :
+    SameOutside m m' r -> (forall a, r a = true -> r' a = true) -> SameOutside m m' r'.
+  Proof.
+    intros [hb ht] hsub.
+    assert (hneg : forall a, r' a = false -> r a = false).
+    { intros a ha. destruct (r a) eqn:e; [|reflexivity]. rewrite (hsub a e) in ha. discriminate. }
+    split.
+    - intros a ha. exact (hb a (hneg a ha)).
+    - intros ca hca. apply ht. intros a ha. exact (hneg a (hca a ha)).
+  Qed.
+
+  Lemma stackExtendRegionSp_region x a : stackExtendRegionSp x a = true -> region x a = true.
+  Proof.
+    destruct x as [[cu i | k cu i] | b]; cbn; try discriminate.
+    unfold stackExtendRegion. intros h. apply andb_true_iff in h. apply h.
+  Qed.
+
+  Lemma Aligned_ownB o : OwnsOk owns -> In o owns -> Aligned (ownB o).
+  Proof.
+    intros [hown _] hin a b hab. destruct (hown o hin) as (hs & hp & _).
+    unfold ownB. rewrite (hs a b hab), (hp a b hab). reflexivity.
+  Qed.
+
+  Lemma trustedStack_not_stack o a :
+    OwnsOk owns -> In o owns -> trustedStackOf o a = true ->
+    stackOf o a = false /\ ~ NotThreadAddr owns a.
+  Proof.
+    intros [hown _] hin hp. destruct (hown o hin) as (_ & _ & hdis). split.
+    - destruct (stackOf o a) eqn:e; [|reflexivity]. destruct (hdis a e hp).
+    - intros hsh. specialize (hsh o hin). unfold ownB in hsh. rewrite hp, orb_true_r in hsh.
+      discriminate.
+  Qed.
+
+  Lemma other_not_stack pre o post ok a :
+    OwnsOk owns -> owns = pre ++ o :: post -> In ok (pre ++ post) ->
+    ownB ok a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a.
+  Proof.
+    intros [_ hdis] hsplit hk ha. split.
+    - destruct (ownB o a) eqn:e.
+      + destruct (hdis pre o post hsplit ok hk a e ha).
+      + unfold ownB in e. apply orb_false_iff in e. apply e.
+    - intros hsh. rewrite (hsh ok (others_In _ _ _ _ _ hsplit hk)) in ha. discriminate.
+  Qed.
+
+  Lemma trustedStackRegion_owns o t m :
+    ThreadOk owns o t m -> trustedStackRegion t = trustedStackOf o.
+  Proof. intros (htsp & _). unfold trustedStackRegion, trustedStackOf. rewrite htsp. reflexivity. Qed.
+
+  (* ---------------------------------------------------------------- *)
+  (* An instruction                                                    *)
+  (* ---------------------------------------------------------------- *)
+
+  (* An instruction changes nothing in a region that lies outside the
+     thread's stack and belongs to some thread *)
+  Lemma exec_same_on o r g m t g1 m1 t1 out :
+    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
+    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a) ->
+    SameOn r m m1.
+  Proof.
+    intros hin hmem (_ & hheld & _) hex hal hr.
+    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
+    assert (noReach : forall a p, r a = true ->
+                                  ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False).
+    { intros a p ha hra. destruct (hr a ha) as [hns hnsh].
+      destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem hheld hra)
+        as [e | e]; [congruence | contradiction]. }
+    split.
+    - intros a ha. destruct (hdata a) as [e | e]; [exact e | exfalso; eauto].
+    - intros ca (b & hb & hrb). destruct (readTag m1 ca) eqn:e1.
+      + assert (hrd : readCap m1 ca = Some (decode (readCapBytes m1 ca)))
+          by (unfold readCap; rewrite e1; reflexivity).
+        destruct (hcap ca _ hrd) as [[ht _] | (_ & cu & i & hri & hst)].
+        * rewrite ht. exact e1.
+        * exfalso. destruct hst as (hs & _ & hcov & _).
+          apply (noReach b Perm.Store hrb). exists cu, i. auto.
+      + destruct (readTag m ca) eqn:e0; [|reflexivity].
+        destruct (htag ca e0) as [e | (a & ha & hra)]; [congruence |].
+        exfalso. apply (noReach a Perm.Store); [|exact hra].
+        rewrite (hal a b (same_cell ca a b ha hb)). exact hrb.
+  Qed.
+
+  (* After an instruction the thread still holds only Ok caps, and its
+     trusted stack is as it was *)
+  Lemma exec_ThreadOk o g m t g1 m1 t1 out :
+    OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
+    exec g m t g1 m1 t1 out -> ThreadOk owns o t1 m1.
+  Proof.
+    intros hown hin hmem hok hex.
+    pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 out hin hmem hok hex) as hsame.
+    destruct hok as (htsp & hheld & hframes).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _).
+    split; [|split].
+    - rewrite hsr. exact htsp.
+    - intros c [hc | hc].
+      + exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld c (hpc c hc)).
+      + exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld c (hregs c hc)).
+    - rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
+      unfold trustedStackRegion. rewrite htsp. apply hsame.
+      + destruct hown as [hown _]. apply (hown o hin).
+      + intros a ha. exact (trustedStack_not_stack o a hown hin ha).
+  Qed.
+
+  (* ---------------------------------------------------------------- *)
+  (* A system transition                                               *)
+  (* ---------------------------------------------------------------- *)
+
+  Lemma stack_cap_sub o t m cu i :
+    ThreadOk owns o t m -> StackCap (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
+    SubsetB i.(addrs) (stackOf o).
+  Proof.
+    intros (_ & hheld & _) [hsp hsl].
+    assert (hok : CapOk owns (stackOf o) (Unsealed cu i)).
+    { apply hheld. right. unfold heldNonPccRegs, regList, savedList. rewrite hsp. left. reflexivity. }
+    exact (okStoreLocal _ _ _ hok hsl).
+  Qed.
+
+  Lemma sys_return_outside o t m trustedStackMem m' v' forced :
+    ThreadOk owns o t m -> trustedStackMem = trustedStackOf o ->
+    SysReturn trustedStackMem m (viewThread m t) m' v' forced ->
+    SameOutside m m' (ownB o).
+  Proof.
+    intros (_ & _ & hframes) -> (f & rest & hts & _ & _ & _ & _ & _ & _ & hso).
+    rewrite hts in hframes. inversion hframes as [| ? ? (_ & _ & _ & hsub) _]; subst.
+    apply (SameOutside_weaken _ _ _ _ hso). intros a ha. unfold ownB.
+    apply orb_true_iff in ha. destruct ha as [ha | ha].
+    - rewrite ha. apply orb_true_r.
+    - rewrite (hsub a (stackExtendRegionSp_region _ _ ha)). reflexivity.
+  Qed.
+
+  Lemma stackExtendRegion_sub o cu i a :
+    SubsetB i.(addrs) (stackOf o) -> trustedStackOf o a || stackExtendRegion cu i a = true -> ownB o a = true.
+  Proof.
+    intros hsub ha. unfold ownB. apply orb_true_iff in ha. destruct ha as [ha | ha].
+    - rewrite ha. apply orb_true_r.
+    - unfold stackExtendRegion in ha. apply andb_true_iff in ha. rewrite (hsub a (proj1 ha)). reflexivity.
+  Qed.
+
+  Lemma trustedStack_sub o a : trustedStackOf o a = true -> ownB o a = true.
+  Proof. intros ha. unfold ownB. rewrite ha. apply orb_true_r. Qed.
+
+  (* If memory agrees on a thread's stack and trusted stack, it agrees on
+     the trusted stack named by the thread's register *)
+  Lemma SameOn_trustedStackRegion o t m m' :
+    viewVal t.(trustedStackCapReg) = inl o.(trustedStackCap) ->
+    SameOn (ownB o) m m' -> SameOn (trustedStackRegion t) m m'.
+  Proof.
+    intros htsp. apply SameOn_sub. intros a ha. apply trustedStack_sub.
+    unfold trustedStackRegion in ha. rewrite htsp in ha. exact ha.
+  Qed.
+
+  (* A system transition changes only the thread's own memory *)
+  Lemma sys_same_outside o t m m' v' out :
+    ThreadOk owns o t m ->
+    SysStep (trustedStackRegion t) m (viewThread m t) m' v' out ->
+    SameOutside m m' (ownB o).
+  Proof.
+    intros hok hsys. rewrite (trustedStackRegion_owns o t m hok) in hsys.
+    destruct hsys as [_ hsys].
+    destruct out as [| | | entryRef | | cause value]; cbn in hsys; try contradiction.
+    - destruct hsys as [hcall | [(e & hfail) | hret]].
+      + destruct hcall as (rcu & ri & comp & e & _ & _ & hcs & _ & _ & hso & _).
+        destruct hcs as (cu & i & cu' & i' & hstk & _).
+        pose proof (stack_cap_sub o t m cu i hok hstk) as hsub.
+        destruct hstk as [hsp _]. rewrite hsp in hso. cbn in hso.
+        apply (SameOutside_weaken _ _ _ _ hso). intros a. apply stackExtendRegion_sub. exact hsub.
+      + destruct hfail as (_ & _ & _ & _ & _ & hso).
+        apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+      + exact (sys_return_outside o t m _ m' v' true hok eq_refl hret).
+    - destruct hsys as (f & rest & hts & hsys). destruct (handling f).
+      + destruct hsys as [hinst | [_ hret]].
+        * destruct hinst as (cu & i & ctx & _ & _ & _ & _ & hso).
+          apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+        * exact (sys_return_outside o t m _ m' v' true hok eq_refl hret).
+      + exact (sys_return_outside o t m _ m' v' false hok eq_refl hsys).
+    - destruct hsys as [hful | [hless | hunw]].
+      + destruct hful as (f & rest & h & cu & i & cu' & i' & ctx & _ & _ & _ & hstk & hrest).
+        pose proof (stack_cap_sub o t m cu i hok hstk) as hsub.
+        destruct hrest as (_ & _ & _ & _ & _ & _ & _ & _ & hso).
+        apply (SameOutside_weaken _ _ _ _ hso). intros a. apply stackExtendRegion_sub. exact hsub.
+      + destruct hless as (f & rest & h & _ & _ & _ & _ & _ & _ & _ & hso).
+        apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+      + destruct hunw as (f & rest & _ & _ & hret).
+        exact (sys_return_outside o t m _ m' v' true hok eq_refl hret).
+  Qed.
+
+  (* ---------------------------------------------------------------- *)
+  (* Isolation                                                         *)
+  (* ---------------------------------------------------------------- *)
+
+  (* A step of thread o changes nothing in the memory of another thread ok *)
+  Lemma thread_step_same_on pre o post ok gs g m t gs' g' m' t' :
+    OwnsOk owns -> MemOk owns m ->
+    owns = pre ++ o :: post -> ThreadOk owns o t m ->
+    In ok (pre ++ post) ->
+    ThreadStep gs g m t gs' g' m' t' ->
+    SameOn (ownB ok) m m'.
+  Proof.
+    intros hown hmem hsplit hok hk hstep.
+    pose proof (this_In _ _ _ _ hsplit) as hin.
+    pose proof (others_In _ _ _ _ _ hsplit hk) as hink.
+    assert (hother : forall a, ownB ok a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a).
+    { intros a ha. exact (other_not_stack pre o post ok a hown hsplit hk ha). }
+    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    - exact (exec_same_on o _ g m t g' m' t' out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+    - apply SameOn_trans with (m2 := m1).
+      + exact (exec_same_on o _ g m t g1 m1 t1 out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+      + pose proof (exec_ThreadOk o g m t g1 m1 t1 out hown hin hmem hok hex) as hok1.
+        apply (SameOutside_SameOn (ownB o)).
+        * exact (sys_same_outside o t1 m1 m' _ out hok1 hsys).
+        * exact (Aligned_ownB ok hown hink).
+        * destruct hown as [_ hdis]. intros a ha.
+          destruct (ownB o a) eqn:e; [|reflexivity].
+          destruct (hdis pre o post hsplit ok hk a e ha).
+  Qed.
+
+  (* What it is. Take a state s that satisfies the invariant, and one
+     step from s to s'. (A step is one thread executing one instruction,
+     followed by the system transition if the instruction entered the
+     system.) Then there is one thread that stepped, and the step
+     changed nothing of any other thread. In the order of the
+     statement:
+     - owns = opre ++ o :: opost: o is the entry in owns of the thread
+       that stepped.
+     - length opre = length pre: o is at the same position in owns as
+       the thread that stepped is in the list of threads.
+     - s.(threads) = pre ++ t :: post: t is the thread that stepped, as
+       it was before the step.
+     - s'.(threads) = pre ++ t' :: post: after the step that thread is
+       t', and the list of threads is otherwise the same. So every
+       other thread's registers are unchanged.
+     - For every other thread's entry oi in owns: the memory before and
+       after the step agree on that thread's stack and trusted stack
+       (SameOn (ownB oi)). So every other thread's memory is unchanged.
+     - For every other thread ti: its view is the same before and after
+       the step.
+
+     What it is for. It is the isolation property itself: nothing a
+     thread does changes another thread's registers, stack, trusted
+     stack or view.
+
+     What it does not say:
+     - Memory that belongs to no thread may change. It is shared by all
+       threads.
+     - globalRegs and globalSysRegs may change. They too are shared.
+     - It is about one step, and it assumes the invariant of the state
+       before the step. thread_invariant_preserved (in
+       ThreadInvariantPreserved.v) shows the invariant still holds
+       after the step, so the two together give isolation at every step
+       of a run that starts in a state satisfying the invariant.
+     - It is about threads only. It says nothing about compartments
+       within one thread. *)
+  Theorem thread_isolation s s' :
+    ThreadInvariant owns s -> Step s s' ->
+    exists opre o opost pre t t' post,
+      owns = opre ++ o :: opost /\ length opre = length pre /\
+        s.(threads) = pre ++ t :: post /\
+        s'.(threads) = pre ++ t' :: post /\
+        (forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+        (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti).
+  Proof.
+    intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
+    rewrite hs in hthreads.
+    destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
+    exists opre, o, opost, pre, t, t', post.
+    assert (hsame : forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)).
+    { intros oi hk.
+      exact (thread_step_same_on opre o opost oi _ _ _ t _ _ _ t' hown hmem hsplit hok hk hstep). }
+    split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
+    split; [exact hs |]. split; [exact hs' |]. split; [exact hsame |].
+    intros ti hti.
+    assert (hex : exists oi, In oi (opre ++ opost) /\ ThreadOk owns oi ti s.(mem)).
+    { apply in_app_or in hti. destruct hti as [hti | hti].
+      - destruct (Forall2_In_r _ _ _ _ hpre hti) as (oi & hk & h).
+        exists oi. split; [apply in_or_app; left; exact hk | exact h].
+      - destruct (Forall2_In_r _ _ _ _ hpost hti) as (oi & hk & h).
+        exists oi. split; [apply in_or_app; right; exact hk | exact h]. }
+    destruct hex as (oi & hk & (htsp & _)).
+    exact (viewLocal _ layoutOk ti _ _ (SameOn_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
+  Qed.
+End ThreadIsolation.
