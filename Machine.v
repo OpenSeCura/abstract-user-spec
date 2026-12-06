@@ -90,7 +90,15 @@ Class SystemParams `{CapDecode} := {
        so an unconstrained return address could cover another thread's
        stack. This region is the constraint: the return address seals a
        cap covering only sysCode. *)
-    sysCode : Addr -> bool
+    sysCode : Addr -> bool;
+
+    (* The addresses of device registers (memory-mapped I/O).
+
+       Threads read and write them through ordinary caps, like any other
+       memory. What is special is that the device can change them at any
+       time, without any thread executing. That is the external step
+       below (StepExternal). *)
+    deviceMem : Addr -> bool
   }.
 
 Section Machine.
@@ -652,13 +660,40 @@ Section Machine.
       (sysPf : SysStep (trustedStackRegion t1) m1 (viewThread m1 t1) m' (viewThread m' t') o)
     : ThreadStep gs g m t gs' g' m' t'.
 
-  (* Any thread may step at any time *)
-  Definition Step (s s' : State) : Prop :=
+  (* One thread steps. Any thread may step at any time. *)
+  Definition StepThread (s s' : State) : Prop :=
     exists pre t t' post,
       s.(threads) = pre ++ t :: post /\
         ThreadStep s.(globalSysRegs) s.(globalRegs) s.(mem) t
           s'.(globalSysRegs) s'.(globalRegs) s'.(mem) t' /\
         s'.(threads) = pre ++ t' :: post.
+
+  (* An external event: a device changes its registers. No thread
+     executes.
+     - The threads and the global registers are the same.
+     - Every byte at an address outside deviceMem is the same. So only
+       device memory changes.
+     - Every cell is either completely unchanged (its bytes and its
+       tag), or it has an address in deviceMem and is untagged
+       afterwards.
+     So a cell the device changes never holds a cap after that step. A
+     device cell the event does not change keeps what it had, including
+     a cap a thread stored there. *)
+  Definition StepExternal (s s' : State) : Prop :=
+    s'.(threads) = s.(threads) /\
+      s'.(globalRegs) = s.(globalRegs) /\
+      s'.(globalSysRegs) = s.(globalSysRegs) /\
+      (forall a, deviceMem a = false ->
+                 s'.(mem).(readByte) a = s.(mem).(readByte) a) /\
+      forall ca,
+        SameCapAddr s.(mem) s'.(mem) ca \/
+          ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
+             s'.(mem).(readTag) ca = false).
+
+  (* One step of the machine: a thread steps, or an external event
+     happens *)
+  Definition Step (s s' : State) : Prop :=
+    StepThread s s' \/ StepExternal s s'.
 
   (* ---------------------------------------------------------------- *)
   (* What any reader must satisfy                                     *)

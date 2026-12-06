@@ -529,6 +529,10 @@ Section ThreadInvariantPreserved.
      - ThreadOk holds of every thread in the new memory: of the thread
        that stepped, with its new registers and new frames, and of
        every other thread, which the step did not change.
+     The step may be a thread stepping or an external event (see Step
+     in Machine.v). In an external event no thread stepped, and the
+     only change to memory is that some device cells changed and lost
+     their caps.
 
      What it is for. thread_isolation assumes the invariant of the
      state before a step. This theorem supplies that assumption for the
@@ -548,30 +552,46 @@ Section ThreadInvariantPreserved.
   Theorem thread_invariant_preserved s s' :
     ThreadInvariant owns s -> Step s s' -> ThreadInvariant owns s'.
   Proof.
-    intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
-    rewrite hs in hthreads.
-    destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
-    destruct (thread_step_preserved opre o opost _ _ _ t _ _ _ t' hown hmem hsplit hok hstep)
-      as [hmem' hok'].
-    assert (hother : forall ok tk, In ok (opre ++ opost) ->
-                                   ThreadOk ok tk s.(mem) -> ThreadOk ok tk s'.(mem)).
-    { intros ok tk hk (htsp & hheld & hframes).
-      pose proof (thread_step_same_on owns layoutOk execValid opre o opost ok _ _ _ t _ _ _ t'
-                    hown hmem hsplit hok hk hstep) as hsame.
-      pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
-      split; [exact htsp | split].
-      - rewrite hv. exact hheld.
-      - rewrite hv. exact hframes. }
-    split; [exact hown | split; [exact hmem' |]].
-    rewrite hs'.
-    assert (hall : Forall2 (fun ok tk => ThreadOk ok tk s'.(mem))
-                     (opre ++ o :: opost) (pre ++ t' :: post));
-      [| rewrite <- hsplit in hall; exact hall].
-    apply Forall2_app; [|constructor].
-    - apply (Forall2_impl_In _ _ _ _ hpre). intros ok tk hk. apply hother.
-      apply in_or_app. left. exact hk.
-    - exact hok'.
-    - apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
-      apply in_or_app. right. exact hk.
+    intros (hown & hmem & hthreads) [(pre & t & t' & post & hs & hstep & hs') | hext].
+    - (* a thread stepped *)
+      rewrite hs in hthreads.
+      destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
+      destruct (thread_step_preserved opre o opost _ _ _ t _ _ _ t' hown hmem hsplit hok hstep)
+        as [hmem' hok'].
+      assert (hother : forall ok tk, In ok (opre ++ opost) ->
+                                     ThreadOk ok tk s.(mem) -> ThreadOk ok tk s'.(mem)).
+      { intros ok tk hk (htsp & hheld & hframes).
+        pose proof (thread_step_same_on owns layoutOk execValid opre o opost ok _ _ _ t _ _ _ t'
+                      hown hmem hsplit hok hk hstep) as hsame.
+        pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
+        split; [exact htsp | split].
+        - rewrite hv. exact hheld.
+        - rewrite hv. exact hframes. }
+      split; [exact hown | split; [exact hmem' |]].
+      rewrite hs'.
+      assert (hall : Forall2 (fun ok tk => ThreadOk ok tk s'.(mem))
+                       (opre ++ o :: opost) (pre ++ t' :: post));
+        [| rewrite <- hsplit in hall; exact hall].
+      apply Forall2_app; [|constructor].
+      + apply (Forall2_impl_In _ _ _ _ hpre). intros ok tk hk. apply hother.
+        apply in_or_app. left. exact hk.
+      + exact hok'.
+      + apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
+        apply in_or_app. right. exact hk.
+    - (* an external event *)
+      pose proof hext as (hthr & _ & _ & _ & hcells).
+      split; [exact hown | split].
+      + (* a cap readable now was readable before, at the same cell *)
+        intros ca c b hrd hb.
+        destruct (hcells ca) as [hsame | [_ htag]].
+        * rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca c b hrd hb).
+        * unfold readCap in hrd. rewrite htag in hrd. discriminate.
+      + rewrite hthr.
+        apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
+        pose proof (external_same_on owns layoutOk s s' ok hown hk hext) as hsame.
+        pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
+        split; [exact htsp | split].
+        * rewrite hv. exact hheld.
+        * rewrite hv. exact hframes.
   Qed.
 End ThreadInvariantPreserved.

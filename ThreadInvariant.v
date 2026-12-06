@@ -315,8 +315,9 @@ Section ThreadInvariant.
         Forall2 (fun o t => ThreadOk o t s.(mem)) owns s.(threads).
 
     (* What it is. What is assumed of the parameters: the size of a cap,
-       the system's code, and the readers viewThread, readEntry and
-       readFaultContext. It is about the parameters alone, not the state.
+       the system's code, the device registers, and the readers
+       viewThread, readEntry and readFaultContext. It is about the
+       parameters alone, not the state.
 
        What it is for. The machine leaves these parameters open, and
        some choices of them would break isolation (for example a reader
@@ -343,6 +344,17 @@ Section ThreadInvariant.
            - condition 2 says nothing, as it has no address in S;
            - condition 3 holds because it does not canStore Local. *)
         sysCodeNotThread : forall a, sysCode a = true -> NotThreadAddr a;
+
+        (* What it is. Every address of the device registers belongs to
+           no thread.
+
+           What it is for. An external step changes device memory
+           without any thread executing. With this assumption it
+           changes no thread's stack and no thread's trusted stack, so
+           it changes nothing of any thread. Device memory is then part
+           of the memory that belongs to no thread, which all threads
+           share. *)
+        deviceNotThread : forall a, deviceMem a = true -> NotThreadAddr a;
 
         (* What it is. If readEntry on reference r returns header comp,
            then

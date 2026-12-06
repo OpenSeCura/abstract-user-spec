@@ -4,7 +4,8 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant.
 Set Primitive Projections.
 
 (* Thread isolation: a step of one thread leaves every other thread's
-   memory, and so its view, unchanged.
+   memory, and so its view, unchanged. An external event leaves every
+   thread's memory and view unchanged.
 
    The theorem is thread_isolation, at the end of this file. Everything
    before it is lemmas for its proof. *)
@@ -316,12 +317,38 @@ Section ThreadIsolation.
           destruct (hdis pre o post hsplit ok hk a e ha).
   Qed.
 
+  (* An external step changes no thread's stack or trusted stack *)
+  Lemma external_same_on s s' o :
+    OwnsOk owns -> In o owns -> StepExternal s s' -> SameOn (ownB o) s.(mem) s'.(mem).
+  Proof.
+    intros hown hin (_ & _ & _ & _ & hcells).
+    assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
+                                  In b (capAddrBytes ca) -> deviceMem b = true -> False).
+    { intros ca a b ha hoa hb hdb.
+      pose proof (deviceNotThread _ layoutOk b hdb o hin) as hnb.
+      rewrite (Aligned_ownB o hown hin a b (same_cell ca a b ha hb)) in hoa.
+      rewrite hnb in hoa. discriminate. }
+    split.
+    - intros a ha.
+      assert (hin' : In a (capAddrBytes (toCapAddr a))) by (apply capAddrBytes_spec; reflexivity).
+      destruct (hcells (toCapAddr a)) as [[_ hb] | [(b & hb & hdb) _]].
+      + exact (hb a hin').
+      + destruct (hdev _ a b hin' ha hb hdb).
+    - intros ca (a & ha & hoa).
+      destruct (hcells ca) as [[ht _] | [(b & hb & hdb) _]].
+      + exact ht.
+      + destruct (hdev ca a b ha hoa hb hdb).
+  Qed.
+
   (* What it is. Take a state s that satisfies the invariant, and one
-     step from s to s'. (A step is one thread executing one instruction,
-     followed by the system transition if the instruction entered the
-     system.) Then there is one thread that stepped, and the step
-     changed nothing of any other thread. In the order of the
-     statement:
+     step from s to s'. A step is one of two things, and the statement
+     has one alternative for each.
+
+     First alternative: a thread stepped. (That is one thread executing
+     one instruction, followed by the system transition if the
+     instruction entered the system.) Then there is one thread that
+     stepped, and the step changed nothing of any other thread. In the
+     order of the statement:
      - owns = opre ++ o :: opost: o is the entry in owns of the thread
        that stepped.
      - length opre = length pre: o is at the same position in owns as
@@ -337,13 +364,23 @@ Section ThreadIsolation.
      - For every other thread ti: its view is the same before and after
        the step.
 
+     Second alternative: an external event happened (a device changed
+     its registers). Then no thread stepped, and the step changed
+     nothing of any thread. In the order of the statement:
+     - s'.(threads) = s.(threads): every thread's registers are
+       unchanged.
+     - For every thread's entry oi in owns: the memory before and after
+       the step agree on that thread's stack and trusted stack.
+     - For every thread ti: its view is the same before and after the
+       step.
+
      What it is for. It is the isolation property itself: nothing a
-     thread does changes another thread's registers, stack, trusted
-     stack or view.
+     thread does, and nothing a device does, changes another thread's
+     registers, stack, trusted stack or view.
 
      What it does not say:
      - Memory that belongs to no thread may change. It is shared by all
-       threads.
+       threads. Device memory is part of it.
      - globalRegs and globalSysRegs may change. They too are shared.
      - It is about one step, and it assumes the invariant of the state
        before the step. thread_invariant_preserved (in
@@ -354,6 +391,66 @@ Section ThreadIsolation.
        within one thread. *)
   Theorem thread_isolation s s' :
     ThreadInvariant owns s -> Step s s' ->
+    (exists opre o opost pre t t' post,
+        owns = opre ++ o :: opost /\ length opre = length pre /\
+          s.(threads) = pre ++ t :: post /\
+          s'.(threads) = pre ++ t' :: post /\
+          (forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+          (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti))
+    \/
+    (s'.(threads) = s.(threads) /\
+       (forall oi, In oi owns -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+       (forall ti, In ti s.(threads) -> viewThread s'.(mem) ti = viewThread s.(mem) ti)).
+  Proof.
+    intros (hown & hmem & hthreads) [(pre & t & t' & post & hs & hstep & hs') | hext].
+    - left.
+      rewrite hs in hthreads.
+      destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
+      exists opre, o, opost, pre, t, t', post.
+      assert (hsame : forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)).
+      { intros oi hk.
+        exact (thread_step_same_on opre o opost oi _ _ _ t _ _ _ t' hown hmem hsplit hok hk hstep). }
+      split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
+      split; [exact hs |]. split; [exact hs' |]. split; [exact hsame |].
+      intros ti hti.
+      assert (hex : exists oi, In oi (opre ++ opost) /\ ThreadOk owns oi ti s.(mem)).
+      { apply in_app_or in hti. destruct hti as [hti | hti].
+        - destruct (Forall2_In_r _ _ _ _ hpre hti) as (oi & hk & h).
+          exists oi. split; [apply in_or_app; left; exact hk | exact h].
+        - destruct (Forall2_In_r _ _ _ _ hpost hti) as (oi & hk & h).
+          exists oi. split; [apply in_or_app; right; exact hk | exact h]. }
+      destruct hex as (oi & hk & (htsp & _)).
+      exact (viewLocal _ layoutOk ti _ _ (SameOn_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
+    - right.
+      split; [exact (proj1 hext) |]. split.
+      + intros oi hin. exact (external_same_on s s' oi hown hin hext).
+      + intros ti hti.
+        destruct (Forall2_In_r _ _ _ _ hthreads hti) as (oi & hin & (htsp & _)).
+        exact (viewLocal _ layoutOk ti _ _
+                 (SameOn_trustedStackRegion oi ti _ _ htsp (external_same_on s s' oi hown hin hext))).
+  Qed.
+
+  (* What it is. thread_isolation with a single conclusion, the first
+     alternative, for a state that has at least one thread.
+
+     Why s.(threads) <> [] is needed. The conclusion names the thread
+     that stepped ("there exist pre, t, post with s.(threads) = pre ++
+     t :: post"), so it asserts that a thread exists.
+     - Before external events were added, a step was always a thread
+       stepping, and that needs a thread. So with no threads there was
+       no step at all: the premise Step s s' was false, and nothing had
+       to be shown.
+     - Now a step can also be an external event, which needs no thread.
+       So with no threads the premise Step s s' can hold, while the
+       conclusion, which names a thread, cannot.
+     Requiring at least one thread rules that case out.
+
+     How to read it for an external event. No thread stepped. The
+     statement still holds by taking any thread as t, with t' = t:
+     every other thread is unchanged. (In fact t is unchanged too;
+     thread_isolation's second alternative says that.) *)
+  Theorem thread_isolation_nonempty s s' :
+    ThreadInvariant owns s -> Step s s' -> s.(threads) <> [] ->
     exists opre o opost pre t t' post,
       owns = opre ++ o :: opost /\ length opre = length pre /\
         s.(threads) = pre ++ t :: post /\
@@ -361,23 +458,17 @@ Section ThreadIsolation.
         (forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
         (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti).
   Proof.
-    intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
-    rewrite hs in hthreads.
-    destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
-    exists opre, o, opost, pre, t, t', post.
-    assert (hsame : forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)).
-    { intros oi hk.
-      exact (thread_step_same_on opre o opost oi _ _ _ t _ _ _ t' hown hmem hsplit hok hk hstep). }
-    split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
-    split; [exact hs |]. split; [exact hs' |]. split; [exact hsame |].
-    intros ti hti.
-    assert (hex : exists oi, In oi (opre ++ opost) /\ ThreadOk owns oi ti s.(mem)).
-    { apply in_app_or in hti. destruct hti as [hti | hti].
-      - destruct (Forall2_In_r _ _ _ _ hpre hti) as (oi & hk & h).
-        exists oi. split; [apply in_or_app; left; exact hk | exact h].
-      - destruct (Forall2_In_r _ _ _ _ hpost hti) as (oi & hk & h).
-        exists oi. split; [apply in_or_app; right; exact hk | exact h]. }
-    destruct hex as (oi & hk & (htsp & _)).
-    exact (viewLocal _ layoutOk ti _ _ (SameOn_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
+    intros hinv hstep hne.
+    destruct (thread_isolation s s' hinv hstep) as [h | (hthr & hmemsame & hviews)].
+    - exact h.
+    - destruct hinv as (_ & _ & hthreads).
+      destruct (threads s) as [| t post] eqn:hs; [contradiction |].
+      destruct (Forall2_split _ _ [] t post hthreads) as (opre & o & opost & howns & hpre & _ & _).
+      inversion hpre; subst opre.
+      exists [], o, opost, [], t, t, post. cbn.
+      split; [exact howns |]. split; [reflexivity |]. split; [reflexivity |].
+      split; [exact hthr |]. split.
+      + intros oi hin. apply hmemsame. rewrite howns. right. exact hin.
+      + intros ti hin. apply hviews. right. exact hin.
   Qed.
 End ThreadIsolation.
