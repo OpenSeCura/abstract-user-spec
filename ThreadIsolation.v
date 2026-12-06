@@ -131,7 +131,7 @@ Section ThreadIsolation.
   Proof.
     intros [hown _] hin hp. destruct (hown o hin) as (_ & _ & hdis). split.
     - destruct (stackOf o a) eqn:e; [|reflexivity]. destruct (hdis a e hp).
-    - intros hsh. specialize (hsh o hin). unfold ownB in hsh. rewrite hp, orb_true_r in hsh.
+    - intros [_ hsh]. specialize (hsh o hin). unfold ownB in hsh. rewrite hp, orb_true_r in hsh.
       discriminate.
   Qed.
 
@@ -143,7 +143,7 @@ Section ThreadIsolation.
     - destruct (ownB o a) eqn:e.
       + destruct (hdis pre o post hsplit ok hk a e ha).
       + unfold ownB in e. apply orb_false_iff in e. apply e.
-    - intros hsh. rewrite (hsh ok (others_In _ _ _ _ _ hsplit hk)) in ha. discriminate.
+    - intros [_ hsh]. rewrite (hsh ok (others_In _ _ _ _ _ hsplit hk)) in ha. discriminate.
   Qed.
 
   Lemma trustedStackRegion_owns o t m :
@@ -325,19 +325,28 @@ Section ThreadIsolation.
     assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
                                   In b (capAddrBytes ca) -> deviceMem b = true -> False).
     { intros ca a b ha hoa hb hdb.
-      pose proof (deviceNotThread _ layoutOk b hdb o hin) as hnb.
+      pose proof (proj2 (deviceNotThread _ layoutOk b hdb) o hin) as hnb.
       rewrite (Aligned_ownB o hown hin a b (same_cell ca a b ha hb)) in hoa.
       rewrite hnb in hoa. discriminate. }
+    assert (hspill : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
+                                    In b (capAddrBytes ca) -> spillMem b = true -> False).
+    { intros ca a b ha hoa hb hsb.
+      rewrite (Aligned_ownB o hown hin a b (same_cell ca a b ha hb)) in hoa.
+      unfold ownB, trustedStackOf in hoa.
+      rewrite (spillNotStack _ layoutOk b o hsb hin), hsb, andb_false_r in hoa.
+      discriminate. }
     split.
     - intros a ha.
       assert (hin' : In a (capAddrBytes (toCapAddr a))) by (apply capAddrBytes_spec; reflexivity).
-      destruct (hcells (toCapAddr a)) as [[_ hb] | [(b & hb & hdb) _]].
+      destruct (hcells (toCapAddr a)) as [[_ hb] | [[(b & hb & hdb) _] | (b & hb & hsb)]].
       + exact (hb a hin').
       + destruct (hdev _ a b hin' ha hb hdb).
+      + destruct (hspill _ a b hin' ha hb hsb).
     - intros ca (a & ha & hoa).
-      destruct (hcells ca) as [[ht _] | [(b & hb & hdb) _]].
+      destruct (hcells ca) as [[ht _] | [[(b & hb & hdb) _] | (b & hb & hsb)]].
       + exact ht.
       + destruct (hdev ca a b ha hoa hb hdb).
+      + destruct (hspill ca a b ha hoa hb hsb).
   Qed.
 
   (* What it is. Take a state s that satisfies the invariant, and one
@@ -365,7 +374,8 @@ Section ThreadIsolation.
        the step.
 
      Second alternative: an external event happened (a device changed
-     its registers). Then no thread stepped, and the step changed
+     its registers, or spill memory changed). Then no thread stepped,
+     and the step changed
      nothing of any thread. In the order of the statement:
      - s'.(threads) = s.(threads): every thread's registers are
        unchanged.
@@ -381,6 +391,8 @@ Section ThreadIsolation.
      What it does not say:
      - Memory that belongs to no thread may change. It is shared by all
        threads. Device memory is part of it.
+     - Spill memory may change. It is in no thread's stack or trusted
+       stack, and no thread has a cap with an address in it.
      - globalRegs and globalSysRegs may change. They too are shared.
      - It is about one step, and it assumes the invariant of the state
        before the step. thread_invariant_preserved (in

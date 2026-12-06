@@ -41,9 +41,12 @@ Section ThreadInvariant.
 
   (* The addresses of a thread's stack, of its trusted stack, and of both
      together. (region gives the addresses in an unsealed cap, and no
-     addresses for anything else.) *)
+     addresses for anything else.)
+     The trusted stack is the addresses in trustedStackCap that are not
+     in spill memory, the same as trustedStackRegion in Machine.v. *)
   Definition stackOf (o : ThreadOwns) : Addr -> bool := region (inl o.(wholeStackCap)).
-  Definition trustedStackOf (o : ThreadOwns) : Addr -> bool := region (inl o.(trustedStackCap)).
+  Definition trustedStackOf (o : ThreadOwns) : Addr -> bool :=
+    fun a => region (inl o.(trustedStackCap)) a && negb (spillMem a).
   Definition ownB (o : ThreadOwns) : Addr -> bool :=
     fun a => stackOf o a || trustedStackOf o a.
 
@@ -84,14 +87,16 @@ Section ThreadInvariant.
        threads *)
     Variable owns : list ThreadOwns.
 
-    (* What it is. The address a belongs to no thread: it is in no
-       thread's stack and in no thread's trusted stack. Code, globals,
-       the heap and export tables are such memory.
+    (* What it is. The address a belongs to no thread: it is not in
+       spill memory, it is in no thread's stack, and it is in no
+       thread's trusted stack. Code, globals, the heap and export tables
+       are such memory.
 
        What it is for. Every thread may have caps with addresses in such
        memory, so it is where threads can pass caps to each other. The
        conditions below are about what may be stored there. *)
-    Definition NotThreadAddr (a : Addr) : Prop := forall o, In o owns -> ownB o a = false.
+    Definition NotThreadAddr (a : Addr) : Prop :=
+      spillMem a = false /\ forall o, In o owns -> ownB o a = false.
 
     (* What it is. S is either one thread's stack or nothing.
        i is a CapInfo such that
@@ -315,8 +320,8 @@ Section ThreadInvariant.
         Forall2 (fun o t => ThreadOk o t s.(mem)) owns s.(threads).
 
     (* What it is. What is assumed of the parameters: the size of a cap,
-       the system's code, the device registers, and the readers
-       viewThread, readEntry and readFaultContext. It is about the
+       the system's code, the device registers, spill memory, and the
+       readers viewThread, readEntry and readFaultContext. It is about the
        parameters alone, not the state.
 
        What it is for. The machine leaves these parameters open, and
@@ -355,6 +360,25 @@ Section ThreadInvariant.
            of the memory that belongs to no thread, which all threads
            share. *)
         deviceNotThread : forall a, deviceMem a = true -> NotThreadAddr a;
+
+        (* What it is. Spill memory is made of whole cells, and no
+           address of it is in any thread's stack. (By the definition of
+           the trusted stack, no address of it is in any thread's
+           trusted stack either.)
+
+           What it is for. An external step may change spill memory in
+           any way, including storing any cap there. With this
+           assumption:
+           - it changes no thread's stack and no thread's trusted stack;
+           - by the definition of "belongs to no thread", and condition
+             1 of CapOk, no thread has a cap with an address in spill
+             memory. So no thread can load what was stored there, and
+             MemOk does not need to say anything about it. Whole cells
+             are needed here: a cell partly in spill memory and partly
+             in memory that belongs to no thread could be loaded by a
+             thread. *)
+        spillWhole : Aligned spillMem;
+        spillNotStack : forall a o, spillMem a = true -> In o owns -> stackOf o a = false;
 
         (* What it is. If readEntry on reference r returns header comp,
            then
@@ -544,7 +568,7 @@ Section ThreadInvariant.
       - intros a h. right. destruct (okAddrs _ _ hok a h) as [e | e]; [discriminate e | exact e].
       - intros a h hS. exfalso.
         destruct (okAddrs _ _ hok a h) as [e | e]; [discriminate e |].
-        specialize (e o hin). unfold ownB in e. rewrite hS in e. discriminate.
+        pose proof (proj2 e o hin) as e'. unfold ownB in e'. rewrite hS in e'. discriminate.
       - intros h a ha. exfalso. pose proof (okStoreLocal _ _ hok h a ha) as e. discriminate e.
     Qed.
 

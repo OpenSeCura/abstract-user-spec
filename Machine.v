@@ -98,7 +98,23 @@ Class SystemParams `{CapDecode} := {
        memory. What is special is that the device can change them at any
        time, without any thread executing. That is the external step
        below (StepExternal). *)
-    deviceMem : Addr -> bool
+    deviceMem : Addr -> bool;
+
+    (* The addresses of the register spill areas of all threads together.
+       On a real machine, when a thread is taken off the core, its
+       registers (ordinary and system) are saved in its spill area, and
+       loaded back from there when it runs again. In this spec a thread's
+       registers are always in its thread record, so nothing here reads
+       or writes spill memory. It is named only so that the spec can say:
+       - no thread has a cap with an address in it (ThreadInvariant.v);
+       - it is not part of any thread's trusted stack, even if the
+         trusted-stack register's cap has addresses in it
+         (trustedStackRegion below);
+       - it may change in any way when no thread executes (StepExternal
+         below).
+       The spec does not say which part is which thread's, nor what is
+       stored there. *)
+    spillMem : Addr -> bool
   }.
 
 Section Machine.
@@ -636,9 +652,13 @@ Section Machine.
   (* The machine                                                      *)
   (* ---------------------------------------------------------------- *)
 
-  (* A thread's trusted stack memory: what its trusted-stack register covers *)
+  (* A thread's trusted stack: the addresses in the cap its trusted-stack
+     register holds, that are not in spill memory. So an implementation
+     may put a thread's spill area inside that cap (as CHERIoT does) or
+     elsewhere. In both cases the trusted stack is where the frames are,
+     and does not include the spill area. *)
   Definition trustedStackRegion (t : Thread) : Addr -> bool :=
-    region (viewVal t.(trustedStackCapReg)).
+    fun a => region (viewVal t.(trustedStackCapReg)) a && negb (spillMem a).
 
   Definition entersSystem (o : Outcome) : bool :=
     match o with
@@ -668,30 +688,31 @@ Section Machine.
           s'.(globalSysRegs) s'.(globalRegs) s'.(mem) t' /\
         s'.(threads) = pre ++ t' :: post.
 
-  (* An external event: a device changes its registers. No thread
-     executes.
+  (* An external event: a device changes its registers, or a context
+     switch saves registers in spill memory. No thread executes.
      - The threads and the global registers are the same.
-     - Every byte at an address outside deviceMem is the same. So only
-       device memory changes.
-     - Every cell is either completely unchanged (its bytes and its
-       tag), or it has an address in deviceMem and is untagged
-       afterwards.
+     - Every byte at an address outside deviceMem and outside spillMem is
+       the same. So only device memory and spill memory change.
+     - Every cell is one of:
+       - completely unchanged (its bytes and its tag);
+       - it has an address in deviceMem and is untagged afterwards;
+       - it has an address in spillMem. Then nothing is said of its tag
+         or of its bytes in spillMem: it may hold any cap afterwards.
      So a cell the device changes never holds a cap after that step. A
-     device cell the event does not change keeps what it had, including
-     a cap a thread stored there. *)
+     device cell the event does not change keeps what it had, including a
+     cap a thread stored there. *)
   Definition StepExternal (s s' : State) : Prop :=
     s'.(threads) = s.(threads) /\
       s'.(globalRegs) = s.(globalRegs) /\
       s'.(globalSysRegs) = s.(globalSysRegs) /\
-      (forall a, deviceMem a = false ->
+      (forall a, deviceMem a = false -> spillMem a = false ->
                  s'.(mem).(readByte) a = s.(mem).(readByte) a) /\
       forall ca,
         SameCapAddr s.(mem) s'.(mem) ca \/
           ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
-             s'.(mem).(readTag) ca = false).
+             s'.(mem).(readTag) ca = false) \/
+          (exists a, In a (capAddrBytes ca) /\ spillMem a = true).
 
-  (* One step of the machine: a thread steps, or an external event
-     happens *)
   Definition Step (s s' : State) : Prop :=
     StepThread s s' \/ StepExternal s s'.
 

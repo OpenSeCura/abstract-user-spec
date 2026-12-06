@@ -254,7 +254,7 @@ Section ThreadInvariantPreserved.
         { intros a ha hS. pose proof (okLocal _ _ _ dOk a ha hS) as e.
           destruct l.
           - pose proof (okStoreLocal _ _ _ iOk hl1 b hib) as hSb.
-            specialize (hsh o hin). unfold ownB in hsh. rewrite hSb in hsh. discriminate.
+            pose proof (proj2 hsh o hin) as hsh'. unfold ownB in hsh'. rewrite hSb in hsh'. discriminate.
           - congruence. }
         constructor.
         * intros a ha. destruct (okAddrs _ _ _ dOk a ha) as [e | e]; [exfalso; eauto | right; exact e].
@@ -265,7 +265,7 @@ Section ThreadInvariantPreserved.
           { apply (same_owner pre o post o' b hown hn hin'); [|exact hst].
             unfold ownB. rewrite e. reflexivity. }
           subst o'. exact dOk.
-        * exfalso. specialize (e o' hin'). unfold ownB in e. rewrite hst in e. discriminate.
+        * exfalso. pose proof (proj2 e o' hin') as e'. unfold ownB in e'. rewrite hst in e'. discriminate.
   Qed.
 
   (* A system transition keeps memory Ok *)
@@ -282,7 +282,7 @@ Section ThreadInvariantPreserved.
       assert (hbo : ownB o b = true).
       { rewrite (Aligned_ownB owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
       split.
-      + intros hsh. rewrite (hsh o hin) in hbo. discriminate.
+      + intros [_ hsh]. rewrite (hsh o hin) in hbo. discriminate.
       + intros o' hin' hst.
         assert (o' = o) by exact (same_owner pre o post o' b hown hn hin' hbo hst). subst o'.
         destruct (hstores ca d hrd) as [hsame | [(a & ha & hpa) | hheld]].
@@ -531,8 +531,9 @@ Section ThreadInvariantPreserved.
        every other thread, which the step did not change.
      The step may be a thread stepping or an external event (see Step
      in Machine.v). In an external event no thread stepped, and the
-     only change to memory is that some device cells changed and lost
-     their caps.
+     only changes to memory are that some device cells changed and lost
+     their caps, and that some spill cells changed in any way. MemOk
+     says nothing about a spill cell, so it still holds.
 
      What it is for. thread_isolation assumes the invariant of the
      state before a step. This theorem supplies that assumption for the
@@ -583,9 +584,15 @@ Section ThreadInvariantPreserved.
       split; [exact hown | split].
       + (* a cap readable now was readable before, at the same cell *)
         intros ca c b hrd hb.
-        destruct (hcells ca) as [hsame | [_ htag]].
+        destruct (hcells ca) as [hsame | [[_ htag] | (a & ha & hsa)]].
         * rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca c b hrd hb).
         * unfold readCap in hrd. rewrite htag in hrd. discriminate.
+        * (* a spill cell: all of it is spill memory, so MemOk says
+             nothing about the cap in it *)
+          rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)) in hsa.
+          split.
+          -- intros [hns _]. rewrite hns in hsa. discriminate.
+          -- intros o hin hst. rewrite (spillNotStack _ layoutOk b o hsa hin) in hst. discriminate.
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
         pose proof (external_same_on owns layoutOk s s' ok hown hk hext) as hsame.
