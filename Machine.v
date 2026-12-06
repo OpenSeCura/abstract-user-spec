@@ -752,7 +752,7 @@ Section Machine.
   (* What any instruction semantics must satisfy                      *)
   (* ---------------------------------------------------------------- *)
 
-  (* For every instruction of ordinary code:
+  (* For every instruction:
      - the trusted-stack register and sysRegs are unchanged;
      - memory changes only as the caps held before allow (ValidMemUpdate);
      - every cap in the new registers is data-reachable (ReachableCap)
