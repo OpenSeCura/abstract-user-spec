@@ -363,4 +363,41 @@ Section ThreadConfidentiality.
         exact (SameOutside_SameOn (ownB o) sharedBool n1 n'
                  (merge_SameOutside _ _ _ _ _ hs1O hso) hal hdis).
   Qed.
+  (* The same theorem as thread_confidentiality, stated on whole states:
+     it assumes ThreadInvariant, the invariant of the full system, of
+     the state sA, and has the same structure as thread_isolation. *)
+  Theorem thread_confidentiality_based_on_ThreadInvariant sA sA' :
+    ThreadInvariant owns sA -> StepThread sA sA' ->
+    exists opre o opost pre t t' post,
+      owns = opre ++ o :: opost /\ length opre = length pre /\
+        sA.(threads) = pre ++ t :: post /\
+        sA'.(threads) = pre ++ t' :: post /\
+        forall sB preB postB,
+          sB.(threads) = preB ++ t :: postB ->
+          sB.(globalRegs) = sA.(globalRegs) ->
+          sB.(globalSysRegs) = sA.(globalSysRegs) ->
+          SameOn (visibleTo o) sA.(mem) sB.(mem) ->
+          exists sB',
+            StepThread sB sB' /\
+              sB'.(threads) = preB ++ t' :: postB /\
+              sB'.(globalRegs) = sA'.(globalRegs) /\
+              sB'.(globalSysRegs) = sA'.(globalSysRegs) /\
+              SameOn (visibleTo o) sA'.(mem) sB'.(mem).
+  Proof.
+    intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
+    pose proof hthreads as hth. rewrite hs in hth.
+    destruct (Forall2_split _ _ _ _ _ hth) as (opre & o & opost & hsplit & hpre & hok & hpost).
+    exists opre, o, opost, pre, t, t', post.
+    split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
+    split; [exact hs |]. split; [exact hs' |].
+    intros sB preB postB hsB hg hgs hsame.
+    pose proof (this_In _ _ _ _ hsplit) as hin.
+    rewrite <- hg, <- hgs in hstep.
+    destruct (thread_confidentiality o t _ _ _ _ _ _ _ t' hown hin hmem hok hsame hstep)
+      as (mB' & hstepB & hsameB).
+    exists {| mem := mB'; globalRegs := sA'.(globalRegs);
+              globalSysRegs := sA'.(globalSysRegs); threads := preB ++ t' :: postB |}.
+    split; [| split; [reflexivity | split; [reflexivity | split; [reflexivity | exact hsameB]]]].
+    exists preB, t, t', postB. split; [exact hsB | split; [exact hstepB | reflexivity]].
+  Qed.
 End ThreadConfidentiality.
