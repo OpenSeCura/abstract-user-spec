@@ -4,3 +4,4 @@ Machine.v
 ThreadInvariant.v
 ThreadIsolation.v
 ThreadInvariantPreserved.v
+ThreadConfidentiality.v

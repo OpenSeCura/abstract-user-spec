@@ -145,7 +145,8 @@ Section Machine.
          counter); any instruction may read and change them *)
       globalRegs : Bytes;
       (* Shared by all threads; may hold caps; ordinary code does not see
-         them, and only system transitions change them *)
+         them, and only system transitions change them. An example would
+         be MTCC *)
       globalSysRegs : GlobalSysRegs;
       threads : list Thread
     }.
@@ -356,6 +357,21 @@ Section Machine.
   Definition Zeroed (m : Memory) (r : Addr -> bool) : Prop :=
     forall a, r a = true ->
               m.(readByte) a = zeroByte /\ m.(readTag) (toCapAddr a) = false.
+
+  (* What it is. m and m' agree on the addresses r:
+     - every byte at an address in r is the same in both;
+     - the tag of every cell that has at least one address in r is the
+       same in both.
+
+     What it is for. It is how "this memory was not changed" is said.
+     thread_isolation concludes it of every other thread's memory. It
+     is also used in ExecValid below, and in the assumptions in LayoutOk
+     (ThreadInvariant.v), to say: if two memories agree (SameOn) on
+     certain addresses, then what is read out of them is the same. *)
+  Definition SameOn (r : Addr -> bool) (m m' : Memory) : Prop :=
+    (forall a, r a = true -> m.(readByte) a = m'.(readByte) a) /\
+      (forall ca, (exists b, In b (capAddrBytes ca) /\ r b = true) ->
+                  m.(readTag) ca = m'.(readTag) ca).
 
   Definition SameOutside (m m' : Memory) (r : Addr -> bool) : Prop :=
     (forall a, r a = false -> m.(readByte) a = m'.(readByte) a) /\
@@ -744,7 +760,14 @@ Section Machine.
      - the new program counter is exec-reachable (ReachableExec) from the
        caps held before;
      - if the outcome is CompartmentCall r, then r is data-reachable from
-       the caps held before.
+       the caps held before;
+     - the instruction reads only memory it can reach. Take any set of
+       addresses r that has every address reachable from the caps held
+       before (ReachableAddr, with any permission). Take another memory
+       m2 that agrees with m on r, and in which the thread's view is the
+       same. Then the same instruction can execute in m2, with the same
+       new global registers, new thread and outcome, and a new memory
+       m2' that agrees on r with m'.
      "Held before" means in the registers or the program counter before
      the instruction. So a new register may be derived from the program
      counter. *)
@@ -759,5 +782,10 @@ Section Machine.
         (forall c, (viewThread m' t').(pcc) = inl c ->
                    ReachableExec m (heldAllRegs (viewThread m t)) c) /\
         (forall r, o = CompartmentCall r ->
-                   ReachableCap m (heldAllRegs (viewThread m t)) r).
+                   ReachableCap m (heldAllRegs (viewThread m t)) r) /\
+        (forall (r : Addr -> bool) m2,
+            (forall a p, ReachableAddr m (heldAllRegs (viewThread m t)) a p -> r a = true) ->
+            SameOn r m m2 ->
+            viewThread m2 t = viewThread m t ->
+            exists m2', exec g m2 t g' m2' t' o /\ SameOn r m' m2').
 End Machine.

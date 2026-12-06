@@ -59,21 +59,6 @@ Section ThreadInvariant.
   (* No addresses at all. Used as the S of InfoOk when S is nothing. *)
   Definition noAddrs : Addr -> bool := fun _ => false.
 
-  (* What it is. m and m' agree on the addresses r:
-     - every byte at an address in r is the same in both;
-     - the tag of every cell that has at least one address in r is the
-       same in both.
-
-     What it is for. It is how "this memory was not changed" is said.
-     thread_isolation concludes it of every other thread's memory. It
-     is also used in the assumptions in LayoutOk that say: if two
-     memories agree (SameOn) on certain addresses, then the view read
-     out of them is the same. *)
-  Definition SameOn (r : Addr -> bool) (m m' : Memory) : Prop :=
-    (forall a, r a = true -> m.(readByte) a = m'.(readByte) a) /\
-      (forall ca, (exists b, In b (capAddrBytes ca) /\ r b = true) ->
-                  m.(readTag) ca = m'.(readTag) ca).
-
   (* What it is. The addresses r are made of whole cells: if two
      addresses are in the same cell, either both are in r or neither is.
 
@@ -443,6 +428,25 @@ Section ThreadInvariant.
           readFaultContext m cu i = Some ctx ->
           forall x, In (inl x) (regList ctx.(faultRegs)) ->
                     exists ca, coversCapAddr i ca /\ readCap m ca = Some x;
+
+        (* What it is. readEntry, given reference r, reads only memory at
+           addresses in r: if two memories m and m' agree on the
+           addresses in r, readEntry returns the same in both.
+           readFaultContext, given a cap with CapInfo i, reads only
+           memory at addresses in i, in the same sense.
+
+           What it is for. thread_confidentiality (in
+           ThreadConfidentiality.v) says a thread's step does not depend
+           on memory the thread cannot reach. A system transition reads
+           memory with these two readers. The reference r and the cap
+           with CapInfo i are caps of the thread, so all their addresses
+           are in the thread's stack or belong to no thread. With these
+           assumptions the readers return the same whatever other
+           threads' memory and spill memory hold. *)
+        entryReads : forall m m' r,
+          SameOn (infoOf r).(addrs) m m' -> readEntry m' r = readEntry m r;
+        contextReads : forall m m' cu i,
+          SameOn i.(addrs) m m' -> readFaultContext m' cu i = readFaultContext m cu i;
 
         (* The last two assumptions, tsLocal and viewLocal, are both about
            viewThread, the function that reads a thread's view (program

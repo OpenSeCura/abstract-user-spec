@@ -500,7 +500,7 @@ Section ThreadInvariantPreserved.
       + exact (sys_MemOk pre o post m1 t1 m' hown hn hmem1 hok1 hso hstores).
       + assert (href : forall r, out = CompartmentCall r -> CapOk (stackOf o) r).
         { intros r ->. destruct hok as (_ & hheld & _).
-          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall).
+          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _).
           exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld r
                    (hcall r eq_refl)). }
         destruct hok1 as (htsp & hheld1 & hframes1).
