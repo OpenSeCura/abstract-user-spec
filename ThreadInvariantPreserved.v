@@ -187,7 +187,7 @@ Section ThreadInvariantPreserved.
   Proof.
     intros hin (cu & i & -> & hsub & hnl). apply ValOk_inl.
     apply (InfoOk_noAddrs owns o i hin). constructor.
-    - intros a ha. right. exact (sysCodeNotThread _ layoutOk a (hsub a ha)).
+    - intros a ha. right. exact (sysCodeShared _ layoutOk a (hsub a ha)).
     - intros a _ e. discriminate e.
     - intros h. rewrite hnl in h. discriminate.
   Qed.
@@ -522,10 +522,9 @@ Section ThreadInvariantPreserved.
      same owns. That is, after the step:
      - OwnsOk still holds. (It is about owns alone, and owns did not
        change.)
-     - MemOk holds of the new memory: every cap now stored in memory
-       that belongs to no thread satisfies CapOk noAddrs, and every cap
-       now stored in a thread's stack satisfies CapOk with S being that
-       thread's stack.
+     - MemOk holds of the new memory: every cap now stored in shared
+       memory satisfies CapOk noAddrs, and every cap now stored in a
+       thread's stack satisfies CapOk with S being that thread's stack.
      - ThreadOk holds of every thread in the new memory: of the thread
        that stepped, with its new registers and new frames, and of
        every other thread, which the step did not change.
@@ -542,8 +541,7 @@ Section ThreadInvariantPreserved.
      to every step.
 
      That owns is the same before and after means no step moves memory
-     from one thread to another, or between a thread and the memory
-     that belongs to no thread.
+     from one thread to another, or between a thread and shared memory.
 
      What it does not say:
      - That there is a state satisfying the invariant to start from.

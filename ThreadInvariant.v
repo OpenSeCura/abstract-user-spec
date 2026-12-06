@@ -72,21 +72,19 @@ Section ThreadInvariant.
        threads *)
     Variable owns : list ThreadOwns.
 
-    (* What it is. The address a belongs to no thread: it is not in
-       spill memory, it is in no thread's stack, and it is in no
-       thread's trusted stack. Code, globals, the heap and export tables
-       are such memory.
+    (* What it is. The address a is shared: it is not in spill memory,
+       it is in no thread's stack, and it is in no thread's trusted
+       stack. Code, globals, the heap and export tables are such memory.
 
        What it is for. Every thread may have caps with addresses in such
        memory, so it is where threads can pass caps to each other. The
        conditions below are about what may be stored there. *)
-    Definition NotThreadAddr (a : Addr) : Prop :=
+    Definition SharedAddr (a : Addr) : Prop :=
       spillMem a = false /\ forall o, In o owns -> ownB o a = false.
 
     (* What it is. S is either one thread's stack or nothing.
        i is a CapInfo such that
-       1. if an address is in i, then it is either in S or belongs to no
-          thread;
+       1. if an address is in i, then it is either in S or is shared;
        2. if there exists an address in both i and S, then i cannot be
           canBeStored Global;
        3. if i canStore Local, then i must be a subset of S.
@@ -99,8 +97,8 @@ Section ThreadInvariant.
        - Condition 1 keeps the thread out of other threads' stacks and
          all trusted stacks directly.
        - The remaining danger is indirect: thread A stores a cap with an
-         address in its stack into memory that belongs to no thread, and
-         thread B loads it.
+         address in its stack into shared memory, and thread B loads
+         it.
        - Condition 2 says a cap with an address in stack S is not
          canBeStored Global, so storing it needs a cap that canStore
          Local.
@@ -109,13 +107,13 @@ Section ThreadInvariant.
        - So a cap with an address in stack S can only be stored into
          that same stack, which B cannot reach.
 
-       S is nothing (noAddrs) when the cap is stored in memory that
-       belongs to no thread (see MemOk). The conditions then read:
-       1. every address in i belongs to no thread;
+       S is nothing (noAddrs) when the cap is stored in shared memory
+       (see MemOk). The conditions then read:
+       1. every address in i is shared;
        2. says nothing;
        3. if i canStore Local, then i has no addresses at all. *)
     Record InfoOk (S : Addr -> bool) (i : CapInfo) : Prop := {
-        okAddrs : forall a, i.(addrs) a = true -> (S a = true \/ NotThreadAddr a);
+        okAddrs : forall a, i.(addrs) a = true -> (S a = true \/ SharedAddr a);
         okLocal : forall a, i.(addrs) a = true -> S a = true ->
                             i.(rights).(canBeStored) Label.Global = false;
         okStoreLocal : i.(rights).(canStore) Label.Local = true ->
@@ -143,10 +141,9 @@ Section ThreadInvariant.
 
     (* What it is. For every cap stored in memory, depending on where it
        is stored:
-       - If it is stored in memory that belongs to no thread: it
-         satisfies CapOk noAddrs. That is, every address in the cap
-         belongs to no thread, and if the cap can store Local caps then
-         it has no addresses at all.
+       - If it is stored in shared memory: it satisfies CapOk noAddrs.
+         That is, every address in the cap is shared, and if the cap
+         can store Local caps then it has no addresses at all.
        - If it is stored in thread o's stack: it satisfies
          CapOk (stackOf o), i.e. CapOk with S being o's stack.
        Caps stored in a trusted stack are not constrained by it.
@@ -155,17 +152,17 @@ Section ThreadInvariant.
        CapOk S, S being its stack. But a thread can also load caps from
        memory, and it can only load from addresses in the caps it holds.
        By CapOk condition 1, those addresses are in its own stack or
-       belong to no thread. MemOk says whatever it loads from there
-       again satisfies CapOk S. So CapOk S is preserved by loading, and
+       are shared. MemOk says whatever it loads from there again
+       satisfies CapOk S. So CapOk S is preserved by loading, and
        therefore by everything a thread can derive from what it holds
        (this is the lemma ReachableCap_ok).
 
        The two cases correspond to the two places a thread can load
        from:
-       - Memory that belongs to no thread can be loaded from by every
-         thread. So a cap stored there must satisfy CapOk S for every
-         thread's stack S, which means it has no address in any stack.
-         CapOk noAddrs says that.
+       - Shared memory can be loaded from by every thread. So a cap
+         stored there must satisfy CapOk S for every thread's stack S,
+         which means it has no address in any stack. CapOk noAddrs says
+         that.
        - Thread o's stack can be loaded from only by o. So a cap stored
          there need only satisfy CapOk with S being o's stack.
 
@@ -176,7 +173,7 @@ Section ThreadInvariant.
     Definition MemOk (m : Memory) : Prop :=
       forall ca c b,
         readCap m ca = Some c -> In b (capAddrBytes ca) ->
-        (NotThreadAddr b -> CapOk noAddrs c) /\
+        (SharedAddr b -> CapOk noAddrs c) /\
           (forall o, In o owns -> stackOf o b = true -> CapOk (stackOf o) c).
 
     (* What it is. FrameOk S f, with S being a thread's stack, says of one
@@ -215,7 +212,7 @@ Section ThreadInvariant.
 
        Condition 4 is stronger than condition 1 for the stack pointer:
        condition 1 alone would allow the saved stack pointer to have
-       addresses in memory that belongs to no thread. *)
+       addresses in shared memory. *)
     Definition FrameOk (S : Addr -> bool) (f : Frame) : Prop :=
       (forall c, In (inl c) (savedList f.(saved)) -> CapOk S c) /\
         CapOk S f.(callee).(code) /\
@@ -259,11 +256,11 @@ Section ThreadInvariant.
           in the memory of both (stack or trusted stack).
 
        What it is for. The rest of the invariant speaks of "thread o's
-       stack" and "memory that belongs to no thread" as if every address
-       had at most one owner. OwnsOk is what makes that true.
+       stack" and "shared memory" as if every address had at most one
+       owner. OwnsOk is what makes that true.
        - Condition 3 is the starting point of isolation: if the stepping
-         thread writes only into its own memory and memory that belongs
-         to no thread, then it writes into no other thread's memory.
+         thread writes only into its own memory and shared memory, then
+         it writes into no other thread's memory.
        - Condition 2 is needed so that a thread never holds a cap with
          an address in its own trusted stack. CapOk S permits caps with
          addresses in the thread's stack S. If the stack and the trusted
@@ -321,30 +318,27 @@ Section ThreadInvariant.
            to judge it by. *)
         capsizePos : 0 < CAPSIZE_BYTES;
 
-        (* What it is. Every address of the system's code belongs to no
-           thread.
+        (* What it is. Every address of the system's code is shared.
 
            What it is for. The system gives the callee and a fault
            handler, a return address. By its definition (IsRetToken) it
            is a sealed cap, all of its addresses are in the system's
            code, and it does not canStore Local. With this assumption,
            it satisfies CapOk S:
-           - condition 1 needs its addresses to belong to no thread,
+           - condition 1 needs its addresses to be shared,
              which is this assumption;
            - condition 2 says nothing, as it has no address in S;
            - condition 3 holds because it does not canStore Local. *)
-        sysCodeNotThread : forall a, sysCode a = true -> NotThreadAddr a;
+        sysCodeShared : forall a, sysCode a = true -> SharedAddr a;
 
-        (* What it is. Every address of the device registers belongs to
-           no thread.
+        (* What it is. Every address of the device registers is shared.
 
            What it is for. An external step changes device memory
            without any thread executing. With this assumption it
            changes no thread's stack and no thread's trusted stack, so
            it changes nothing of any thread. Device memory is then part
-           of the memory that belongs to no thread, which all threads
-           share. *)
-        deviceNotThread : forall a, deviceMem a = true -> NotThreadAddr a;
+           of shared memory. *)
+        deviceShared : forall a, deviceMem a = true -> SharedAddr a;
 
         (* What it is. Spill memory is made of whole cells, and no
            address of it is in any thread's stack. (By the definition of
@@ -355,13 +349,12 @@ Section ThreadInvariant.
            any way, including storing any cap there. With this
            assumption:
            - it changes no thread's stack and no thread's trusted stack;
-           - by the definition of "belongs to no thread", and condition
-             1 of CapOk, no thread has a cap with an address in spill
-             memory. So no thread can load what was stored there, and
-             MemOk does not need to say anything about it. Whole cells
-             are needed here: a cell partly in spill memory and partly
-             in memory that belongs to no thread could be loaded by a
-             thread. *)
+           - by the definition of "shared", and condition 1 of CapOk,
+             no thread has a cap with an address in spill memory. So no
+             thread can load what was stored there, and MemOk does not
+             need to say anything about it. Whole cells are needed
+             here: a cell partly in spill memory and partly in shared
+             memory could be loaded by a thread. *)
         spillWhole : Aligned spillMem;
         spillNotStack : forall a o, spillMem a = true -> In o owns -> stackOf o a = false;
 
@@ -378,21 +371,21 @@ Section ThreadInvariant.
            all. With it, the reasoning is:
            - r is the entry reference the thread supplied with its call
              instruction. In practice it is a sealed cap whose addresses
-             are in an export table, which is memory that belongs to no
-             thread; it has no addresses in the stack S. (The reasoning
-             does not rely on that.)
+             are in an export table, which is shared memory; it has no
+             addresses in the stack S. (The reasoning does not rely on
+             that.)
            - r satisfies CapOk S: ExecValid says r is reachable from
              the caps the thread held before the instruction, those
              satisfy CapOk S (ThreadOk condition 2), and so does
              everything reachable from them (Lemma ReachableCap_ok).
-           - By CapOk condition 1, every address in r is in S or
-             belongs to no thread.
+           - By CapOk condition 1, every address in r is in S or is
+             shared.
            - By this assumption, the code cap is stored in a cell all
              of whose addresses are in r.
-           - MemOk says a cap stored at an address that belongs to no
-             thread satisfies CapOk noAddrs, hence CapOk S; and a cap
-             stored at an address in S satisfies CapOk S. Either way
-             the code cap satisfies CapOk S.
+           - MemOk says a cap stored at a shared address satisfies
+             CapOk noAddrs, hence CapOk S; and a cap stored at an
+             address in S satisfies CapOk S. Either way the code cap
+             satisfies CapOk S.
            The same goes for comp's globals cap, which the system makes
            the thread's globals pointer. *)
         entryLocal : forall m r comp e,
@@ -440,7 +433,7 @@ Section ThreadInvariant.
            on memory the thread cannot reach. A system transition reads
            memory with these two readers. The reference r and the cap
            with CapInfo i are caps of the thread, so all their addresses
-           are in the thread's stack or belong to no thread. With these
+           are in the thread's stack or are shared. With these
            assumptions the readers return the same whatever other
            threads' memory and spill memory hold. *)
         entryReads : forall m m' r,
@@ -645,12 +638,11 @@ Section ThreadInvariant.
       - exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
     Qed.
 
-    (* An address a thread can reach is in its own stack or belongs to
-       no thread *)
+    (* An address a thread can reach is in its own stack or is shared *)
     Lemma ReachableAddr_ok o m held0 a p :
       0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
       (forall c, held0 c -> CapOk (stackOf o) c) ->
-      ReachableAddr m held0 a p -> stackOf o a = true \/ NotThreadAddr a.
+      ReachableAddr m held0 a p -> stackOf o a = true \/ SharedAddr a.
     Proof.
       intros hpos hin hmem hH (cu & i & hr & _ & ha).
       exact (okAddrs _ _ (ReachableCap_ok o m held0 hpos hin hmem hH _ hr) a ha).

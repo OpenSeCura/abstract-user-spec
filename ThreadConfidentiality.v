@@ -20,8 +20,8 @@ Section ThreadConfidentiality.
   (* What is assumed of every instruction (Machine.v) *)
   Hypothesis execValid : ExecValid.
 
-  (* The address a belongs to no thread: NotThreadAddr, as a bool *)
-  Definition notThreadBool (a : Addr) : bool :=
+  (* The address a is shared: SharedAddr, as a bool *)
+  Definition sharedBool (a : Addr) : bool :=
     negb (spillMem a) && forallb (fun o => negb (ownB o a)) owns.
 
   (* What it is. The addresses visible to the thread with entry o in
@@ -30,7 +30,7 @@ Section ThreadConfidentiality.
      - the thread's trusted stack. The thread has no cap with an address
        in it, but the system reads and writes the frames there when the
        thread enters the system;
-     - every address that belongs to no thread.
+     - every shared address.
 
      Every other address is hidden from the thread: the stacks and
      trusted stacks of the other threads, and spill memory.
@@ -38,23 +38,23 @@ Section ThreadConfidentiality.
      What it is for. thread_confidentiality says a step of the thread
      depends only on memory at visible addresses. *)
   Definition visibleTo (o : ThreadOwns) : Addr -> bool :=
-    fun a => ownB o a || notThreadBool a.
+    fun a => ownB o a || sharedBool a.
 
   (* ---------------------------------------------------------------- *)
   (* Helpers                                                           *)
   (* ---------------------------------------------------------------- *)
 
-  Lemma notThreadBool_spec a : notThreadBool a = true <-> NotThreadAddr owns a.
+  Lemma sharedBool_spec a : sharedBool a = true <-> SharedAddr owns a.
   Proof.
-    unfold notThreadBool, NotThreadAddr.
+    unfold sharedBool, SharedAddr.
     rewrite andb_true_iff, negb_true_iff, forallb_forall. split.
     - intros [h1 h2]. split; [exact h1 |]. intros o hin. apply negb_true_iff. exact (h2 o hin).
     - intros [h1 h2]. split; [exact h1 |]. intros o hin. apply negb_true_iff. exact (h2 o hin).
   Qed.
 
-  Lemma Aligned_notThreadBool : OwnsOk owns -> Aligned notThreadBool.
+  Lemma Aligned_sharedBool : OwnsOk owns -> Aligned sharedBool.
   Proof.
-    intros hown a b hab. apply eq_true_iff_eq. rewrite !notThreadBool_spec. unfold NotThreadAddr.
+    intros hown a b hab. apply eq_true_iff_eq. rewrite !sharedBool_spec. unfold SharedAddr.
     rewrite (spillWhole _ layoutOk a b hab). split.
     - intros [h1 h2]. split; [exact h1 |]. intros o hin.
       rewrite <- (Aligned_ownB owns o hown hin a b hab). exact (h2 o hin).
@@ -62,8 +62,8 @@ Section ThreadConfidentiality.
       rewrite (Aligned_ownB owns o hown hin a b hab). exact (h2 o hin).
   Qed.
 
-  Lemma notThreadBool_not_own o a : In o owns -> notThreadBool a = true -> ownB o a = false.
-  Proof. intros hin h. apply notThreadBool_spec in h. exact (proj2 h o hin). Qed.
+  Lemma sharedBool_not_own o a : In o owns -> sharedBool a = true -> ownB o a = false.
+  Proof. intros hin h. apply sharedBool_spec in h. exact (proj2 h o hin). Qed.
 
   Lemma own_visible o a : ownB o a = true -> visibleTo o a = true.
   Proof. intros h. unfold visibleTo. rewrite h. reflexivity. Qed.
@@ -172,7 +172,7 @@ Section ThreadConfidentiality.
       destruct (ReachableAddr_ok owns o mA _ a p (capsizePos _ layoutOk) hin hmem
                   (proj1 (proj2 hok)) hr) as [h | h].
       + apply own_visible. unfold ownB. rewrite h. reflexivity.
-      + unfold visibleTo. rewrite (proj2 (notThreadBool_spec a) h). apply orb_true_r.
+      + unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r.
     - exact hsame.
     - apply (view_same o); [exact hok |].
       exact (SameOn_sub _ _ _ _ (own_visible o) hsame).
@@ -306,9 +306,8 @@ Section ThreadConfidentiality.
      What it does not say:
      - The other threads' registers do not appear at all: ThreadStep
        takes only the one thread t, so its step cannot depend on them.
-     - Memory that belongs to no thread, and globalRegs and
-       globalSysRegs, are shared. A thread's step may depend on them,
-       and another thread may have changed them.
+     - A thread's step may depend on shared memory, globalRegs and
+       globalSysRegs, and another thread may have changed them.
      - It is about one step. To repeat it, the invariant must hold after
        the step (thread_invariant_preserved), and mA' and mB' agree on
        the visible addresses, which is the conclusion here.
@@ -351,17 +350,17 @@ Section ThreadConfidentiality.
         apply (SameOn_sub (visibleTo o)); [| exact hs1].
         intros a ha. destruct (okAddrs _ _ _ hrok a ha) as [h | h].
         * apply own_visible. unfold ownB. rewrite h. reflexivity.
-        * unfold visibleTo. rewrite (proj2 (notThreadBool_spec a) h). apply orb_true_r.
+        * unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r.
       + apply SameOn_union; [apply merge_SameOn |].
-        pose proof (Aligned_notThreadBool hown) as hal.
-        assert (hdis : forall a, notThreadBool a = true -> ownB o a = false).
-        { intros a. exact (notThreadBool_not_own o a hin). }
+        pose proof (Aligned_sharedBool hown) as hal.
+        assert (hdis : forall a, sharedBool a = true -> ownB o a = false).
+        { intros a. exact (sharedBool_not_own o a hin). }
         apply SameOn_trans with (m2 := m1).
-        { apply SameOn_sym. exact (SameOutside_SameOn (ownB o) notThreadBool m1 m' hso hal hdis). }
+        { apply SameOn_sym. exact (SameOutside_SameOn (ownB o) sharedBool m1 m' hso hal hdis). }
         apply SameOn_trans with (m2 := n1).
         { apply (SameOn_sub (visibleTo o)); [| exact hs1].
           intros a ha. unfold visibleTo. rewrite ha. apply orb_true_r. }
-        exact (SameOutside_SameOn (ownB o) notThreadBool n1 n'
+        exact (SameOutside_SameOn (ownB o) sharedBool n1 n'
                  (merge_SameOutside _ _ _ _ _ hs1O hso) hal hdis).
   Qed.
 End ThreadConfidentiality.

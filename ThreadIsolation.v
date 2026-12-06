@@ -127,7 +127,7 @@ Section ThreadIsolation.
 
   Lemma trustedStack_not_stack o a :
     OwnsOk owns -> In o owns -> trustedStackOf o a = true ->
-    stackOf o a = false /\ ~ NotThreadAddr owns a.
+    stackOf o a = false /\ ~ SharedAddr owns a.
   Proof.
     intros [hown _] hin hp. destruct (hown o hin) as (_ & _ & hdis). split.
     - destruct (stackOf o a) eqn:e; [|reflexivity]. destruct (hdis a e hp).
@@ -137,7 +137,7 @@ Section ThreadIsolation.
 
   Lemma other_not_stack pre o post ok a :
     OwnsOk owns -> owns = pre ++ o :: post -> In ok (pre ++ post) ->
-    ownB ok a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a.
+    ownB ok a = true -> stackOf o a = false /\ ~ SharedAddr owns a.
   Proof.
     intros [_ hdis] hsplit hk ha. split.
     - destruct (ownB o a) eqn:e.
@@ -158,7 +158,7 @@ Section ThreadIsolation.
      thread's stack and belongs to some thread *)
   Lemma exec_same_on o r g m t g1 m1 t1 out :
     In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
-    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a) ->
+    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
     SameOn r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
@@ -302,7 +302,7 @@ Section ThreadIsolation.
     intros hown hmem hsplit hok hk hstep.
     pose proof (this_In _ _ _ _ hsplit) as hin.
     pose proof (others_In _ _ _ _ _ hsplit hk) as hink.
-    assert (hother : forall a, ownB ok a = true -> stackOf o a = false /\ ~ NotThreadAddr owns a).
+    assert (hother : forall a, ownB ok a = true -> stackOf o a = false /\ ~ SharedAddr owns a).
     { intros a ha. exact (other_not_stack pre o post ok a hown hsplit hk ha). }
     destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
     - exact (exec_same_on o _ g m t g' m' t' out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
@@ -325,7 +325,7 @@ Section ThreadIsolation.
     assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
                                   In b (capAddrBytes ca) -> deviceMem b = true -> False).
     { intros ca a b ha hoa hb hdb.
-      pose proof (proj2 (deviceNotThread _ layoutOk b hdb) o hin) as hnb.
+      pose proof (proj2 (deviceShared _ layoutOk b hdb) o hin) as hnb.
       rewrite (Aligned_ownB o hown hin a b (same_cell ca a b ha hb)) in hoa.
       rewrite hnb in hoa. discriminate. }
     assert (hspill : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
@@ -389,8 +389,8 @@ Section ThreadIsolation.
      registers, stack, trusted stack or view.
 
      What it does not say:
-     - Memory that belongs to no thread may change. It is shared by all
-       threads. Device memory is part of it.
+     - Shared memory may change. Every thread can read and write it.
+       Device memory is part of it.
      - Spill memory may change. It is in no thread's stack or trusted
        stack, and no thread has a cap with an address in it.
      - globalRegs and globalSysRegs may change. They too are shared.
