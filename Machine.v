@@ -87,9 +87,9 @@ Class SystemParams `{CapDecode} := {
        transitions below), so the spec cannot say exactly what the return
        address seals. It cannot leave it open either: a thread can jump
        to a sentry, and what it seals then becomes the program counter,
-       so an unconstrained return address could cover another thread's
-       stack. This region is the constraint: the return address seals a
-       cap covering only sysCode. *)
+       so an unconstrained return address could have an address in
+       another thread's stack. This region is the constraint: every
+       address in the cap the return address seals is in sysCode. *)
     sysCode : Addr -> bool;
 
     (* The addresses of device registers (memory-mapped I/O).
@@ -298,7 +298,7 @@ Section Machine.
   Definition heldAllRegs (v : ThreadView) (c : Cap) : Prop :=
     v.(pcc) = inl c \/ heldNonPccRegs v c.
 
-  (* Only stack memory is covered by a cap that can store Local caps *)
+  (* Every address in a cap that can store Local caps is in a stack *)
   Definition StackCap (x : CapOrBytes) (cu : Addr) (i : CapInfo) : Prop :=
     x = inl (Unsealed cu i) /\ i.(rights).(canStore) Label.Local = true.
 
