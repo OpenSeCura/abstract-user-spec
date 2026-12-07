@@ -376,6 +376,20 @@ Section Machine.
       (forall ca, (exists b, In b (capAddrBytes ca) /\ r b = true) ->
                   m.(readTag) ca = m'.(readTag) ca).
 
+  (* What it is. m and m' are the same everywhere except at the
+     addresses r:
+     - every byte at an address not in r is the same in both;
+     - the tag of every cell that has no address in r is the same in
+       both.
+     Nothing is said of the bytes at the addresses in r, or of the tag
+     of a cell that has at least one address in r.
+
+     What it is for. It is how "only this memory was changed" is said.
+     The system transitions use it to say which addresses they may
+     change (the thread's trusted stack, and on a call, a return, or an
+     entry to an error handler, the part of the thread's stack given to
+     the callee or the handler). thread_step_writes
+     (ThreadConfidentiality.v) concludes it of a step of a thread. *)
   Definition SameOutside (m m' : Memory) (r : Addr -> bool) : Prop :=
     (forall a, r a = false -> m.(readByte) a = m'.(readByte) a) /\
       (forall ca, (forall a, In a (capAddrBytes ca) -> r a = false) ->
@@ -642,12 +656,20 @@ Section Machine.
           if f.(handling) then SysHandlerReturn f rest else SysReturn false.
 
     (* Outside the thread's trusted stack, the only caps the system stores
-       are ones the thread already held *)
+       are ones the thread already held, and it stores them only in
+       cells all of whose addresses are in the thread's stack pointer.
+       So every cell that holds a cap afterwards is one of:
+       - unchanged (its bytes and its tag);
+       - a cell with an address in the trusted stack;
+       - a cell all of whose addresses are in the stack pointer, holding
+         a cap the thread held. *)
     Definition SysStores : Prop :=
       forall ca d, readCap m' ca = Some d ->
                    SameCapAddr m m' ca \/
                      (exists a, In a (capAddrBytes ca) /\ trustedStackMem a = true) \/
-                     heldAllRegs v d.
+                     (heldAllRegs v d /\
+                        forall a, In a (capAddrBytes ca) ->
+                                  region v.(regContext).(crossCompartmentSaves).(stackPtr) a = true).
 
     (* A system transition: what it stores obeys SysStores, and it is the
        transition for the instruction's outcome *)

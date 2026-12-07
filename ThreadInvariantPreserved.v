@@ -285,7 +285,7 @@ Section ThreadInvariantPreserved.
       + intros [_ hsh]. rewrite (hsh o hin) in hbo. discriminate.
       + intros o' hin' hst.
         assert (o' = o) by exact (same_owner pre o post o' b hown hn hin' hbo hst). subst o'.
-        destruct (hstores ca d hrd) as [hsame | [(a & ha & hpa) | hheld]].
+        destruct (hstores ca d hrd) as [hsame | [(a & ha & hpa) | [hheld _]]].
         * rewrite <- (readCap_same _ _ _ hsame) in hrd.
           exact (proj2 (hmem ca d b hrd hb) o hin hst).
         * exfalso. rewrite (trustedStackRegion_owns owns o t m hok) in hpa.
