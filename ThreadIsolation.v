@@ -350,8 +350,8 @@ Section ThreadIsolation.
     { intros ca a b ha hoa hb hsb.
       rewrite (Aligned_ownB o hown hin a b (same_cell ca a b ha hb)) in hoa.
       unfold ownB, trustedStackOf in hoa.
-      rewrite (spillNotStack _ layoutOk b o hsb hin), hsb, andb_false_r in hoa.
-      discriminate. }
+      destruct (stackOf o b) eqn:est; [exact (spillNotStack _ layoutOk b o hsb hin est) |].
+      rewrite hsb, andb_false_r in hoa. discriminate. }
     split.
     - intros a ha.
       assert (hin' : In a (capAddrBytes (toCapAddr a))) by (apply capAddrBytes_spec; reflexivity).

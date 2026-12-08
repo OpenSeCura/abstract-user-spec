@@ -613,7 +613,7 @@ Section ThreadInvariantPreserved.
           rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)) in hsa.
           split.
           -- intros [hns _]. rewrite hns in hsa. discriminate.
-          -- intros o hin hst. rewrite (spillNotStack _ layoutOk b o hsa hin) in hst. discriminate.
+          -- intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsa hin hst).
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
         pose proof (external_same_on owns layoutOk s s' ok hown hk hext) as hsame.

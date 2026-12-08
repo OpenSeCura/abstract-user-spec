@@ -386,7 +386,7 @@ Section ThreadInvariant.
            whole cell, so a cell partly in the system's code could lose
            its tag by a write to its other part. *)
         sysCodeWhole : Aligned sysCode;
-        sysCodeNotDevice : forall a, sysCode a = true -> deviceMem a = false;
+        sysCodeNotDevice : forall a, sysCode a = true -> deviceMem a = true -> False;
 
         (* What it is. Every address of the device registers is shared.
 
@@ -413,7 +413,7 @@ Section ThreadInvariant.
              here: a cell partly in spill memory and partly in shared
              memory could be loaded by a thread. *)
         spillWhole : Aligned spillMem;
-        spillNotStack : forall a o, spillMem a = true -> In o owns -> stackOf o a = false;
+        spillNotStack : forall a o, spillMem a = true -> In o owns -> stackOf o a = true -> False;
 
         (* What it is. If readEntry on reference r returns header comp,
            then
