@@ -325,9 +325,15 @@ Section Machine.
   Definition heldAllRegs (v : ThreadView) (c : Cap) : Prop :=
     v.(pcc) = inl c \/ heldNonPccRegs v c.
 
-  (* Every address in a cap that can store Local caps is in a stack *)
+  (* x is a cap the system uses as a stack: it is unsealed, it can store
+     Local caps (every address in such a cap is in a stack), and it has
+     the permissions to load and store bytes and caps. The system uses
+     all four: it spills a fault context, which holds caps, through the
+     stack pointer, and reads it back. *)
   Definition StackCap (x : CapOrBytes) (cu : Addr) (i : CapInfo) : Prop :=
-    x = inl (Unsealed cu i) /\ i.(rights).(canStore) Label.Local = true.
+    x = inl (Unsealed cu i) /\ i.(rights).(canStore) Label.Local = true /\
+      hasPerm i Perm.Load /\ hasPerm i Perm.LoadCap /\
+      hasPerm i Perm.Store /\ hasPerm i Perm.StoreCap.
 
   (* The addresses of i on the extendable side of cu *)
   Definition stackExtendRegion (cu : Addr) (i : CapInfo) : Addr -> bool :=
@@ -388,20 +394,34 @@ Section Machine.
     forall a, r a = true ->
               m.(readByte) a = zeroByte /\ m.(readTag) (toCapAddr a) = false.
 
-  (* What it is. m and m' agree on the addresses r:
+  (* What it is. m and m' agree on the bytes at rb and on the tags at
+     rt:
+     - every byte at an address in rb is the same in both;
+     - the tag of every cell that has at least one address in rt is the
+       same in both.
+
+     What it is for. Bytes and tags are read with different
+     permissions: a byte with Load, a tag with Load and LoadCap. So what
+     an instruction may read is two sets of addresses, not one.
+     ExecValid and SysValid below use it to say: if two memories agree
+     on what may be read, then what is read out of them is the same. *)
+  Definition SameBytesTags (rb rt : Addr -> bool) (m m' : Memory) : Prop :=
+    (forall a, rb a = true -> m.(readByte) a = m'.(readByte) a) /\
+      (forall ca, (exists b, In b (capAddrBytes ca) /\ rt b = true) ->
+                  m.(readTag) ca = m'.(readTag) ca).
+
+  (* What it is. m and m' agree on the addresses r, bytes and tags:
      - every byte at an address in r is the same in both;
      - the tag of every cell that has at least one address in r is the
        same in both.
 
      What it is for. It is how "this memory was not changed" is said.
      thread_isolation concludes it of every other thread's memory. It
-     is also used in ExecValid below, and in the assumptions in LayoutOk
-     (ThreadInvariant.v), to say: if two memories agree (SameOn) on
-     certain addresses, then what is read out of them is the same. *)
+     is also used in the assumptions in LayoutOk (ThreadInvariant.v), to
+     say: if two memories agree (SameOn) on certain addresses, then what
+     is read out of them is the same. *)
   Definition SameOn (r : Addr -> bool) (m m' : Memory) : Prop :=
-    (forall a, r a = true -> m.(readByte) a = m'.(readByte) a) /\
-      (forall ca, (exists b, In b (capAddrBytes ca) /\ r b = true) ->
-                  m.(readTag) ca = m'.(readTag) ca).
+    SameBytesTags r r m m'.
 
   (* What it is. m and m' are the same everywhere except at the
      addresses r:
@@ -456,6 +476,12 @@ Section Machine.
     | inl (Unsealed cu _) => sysCode cu
     | _ => false
     end.
+
+  (* x can be fetched through: it is an unsealed cap with the Exec
+     permission, and its address is one of its own addresses *)
+  Definition Fetchable (x : CapOrBytes) : Prop :=
+    exists cu i, x = inl (Unsealed cu i) /\
+                   hasPerm i Perm.Exec /\ i.(addrs) cu = true.
 
   Definition pcAddr (x : CapOrBytes) (a : Addr) : Prop :=
     forall cu i, x = inl (Unsealed cu i) -> a = cu.
@@ -820,13 +846,25 @@ Section Machine.
        caps held before;
      - if the outcome is CompartmentCall r, then r is data-reachable from
        the caps held before;
-     - the instruction reads only memory it can reach. Take any set of
-       addresses r that has every address reachable from the caps held
-       before (ReachableAddr, with any permission). Take another memory
-       m2 that agrees with m on r, and in which the thread's view is the
-       same. Then the instruction in m2 gives the same new global
-       registers, new thread and outcome, and a new memory m2' that
-       agrees on r with m';
+     - the instruction reads memory only as the caps held before allow:
+       - a byte, only at an address in a reachable unsealed cap that
+         has the Load permission;
+       - code bytes (the fetch), only through the program counter, if
+         it can be fetched through (Fetchable). The fetch starts at the
+         program counter's address; the spec does not say how long the
+         instruction is, so every address in the program counter cap
+         is in rb;
+       - the tag of a cell, only if the cell has an address in a
+         reachable unsealed cap that has the Load and LoadCap
+         permissions.
+       Take any set of addresses rb that has every address of the first
+       two kinds, and any set rt that has every address in every cap of
+       the third kind. Take another memory m2 that agrees with m on the
+       bytes at rb and the tags at rt (SameBytesTags), and in which the
+       thread's view is the same. Then the instruction in m2 gives the
+       same new global registers, new thread and outcome, and a new
+       memory m2' that agrees with m' on the bytes at rb and the tags
+       at rt;
      - if the program counter before the instruction is at an address in
        the system's code (pcInSysCode), the thread has entered the
        system, and the instruction does nothing but hand over to it:
@@ -835,6 +873,11 @@ Section Machine.
        transition that follows in the same step. If the outcome is
        CompartmentCall r, then r is data-reachable from the registers
        alone, not from the program counter.
+     - if the program counter before the instruction cannot be fetched
+       through (it is not Fetchable: it is sealed, or plain bytes, or
+       has no Exec permission, or its address is not one of its own
+       addresses), the instruction does nothing but fault: memory and
+       the thread are unchanged, and the outcome is a Fault.
      "Held before" means in the registers or the program counter before
      the instruction. So a new register may be derived from the program
      counter. *)
@@ -850,15 +893,23 @@ Section Machine.
                    ReachableExec m (heldAllRegs (viewThread m t)) c) /\
         (forall r, o = inr (CompartmentCall r) ->
                    ReachableCap m (heldAllRegs (viewThread m t)) r) /\
-        (forall (r : Addr -> bool) m2,
-            (forall a p, ReachableAddr m (heldAllRegs (viewThread m t)) a p -> r a = true) ->
-            SameOn r m m2 ->
+        (forall (rb rt : Addr -> bool) m2,
+            (forall a, ReachableAddr m (heldAllRegs (viewThread m t)) a Perm.Load ->
+                       rb a = true) ->
+            (Fetchable (viewThread m t).(pcc) ->
+             SubsetB (region (viewThread m t).(pcc)) rb) ->
+            (forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i) ->
+                          hasPerm i Perm.Load -> hasPerm i Perm.LoadCap ->
+                          SubsetB i.(addrs) rt) ->
+            SameBytesTags rb rt m m2 ->
             viewThread m2 t = viewThread m t ->
-            exists m2', exec g m2 t = (g', m2', t', o) /\ SameOn r m' m2') /\
+            exists m2', exec g m2 t = (g', m2', t', o) /\ SameBytesTags rb rt m' m2') /\
         (pcInSysCode (viewThread m t).(pcc) = true ->
          m' = m /\ t' = t /\ (exists so, o = inr so) /\
            forall r, o = inr (CompartmentCall r) ->
-                     ReachableCap m (heldNonPccRegs (viewThread m t)) r).
+                     ReachableCap m (heldNonPccRegs (viewThread m t)) r) /\
+        (~ Fetchable (viewThread m t).(pcc) ->
+         m' = m /\ t' = t /\ exists c v, o = inr (Fault c v)).
 
   (* ---------------------------------------------------------------- *)
   (* What any system transition must satisfy                          *)
@@ -870,23 +921,28 @@ Section Machine.
        instruction's outcome. Where the rules allow several results (a
        compartment call may succeed, fail or unwind the caller), sys
        gives one of them;
-     - the system reads only: the thread's trusted stack, memory at the
-       addresses in the stack pointer, and on a compartment call the
-       export table at the addresses in the reference supplied. Take
-       any set of addresses r that has all of these. Take another
-       memory m2 that agrees with m on r. Then the system transition in
-       m2 gives the same new global registers and new thread, and a new
-       memory m2' that agrees on r with m'. *)
+     - the system reads only: the thread's trusted stack; memory at the
+       addresses in the stack pointer, if it is a stack cap (StackCap);
+       and on a compartment call the export table at the addresses in
+       the reference supplied. It reads bytes and tags there. Take any
+       sets of addresses rb and rt that each have all of these. Take
+       another memory m2 that agrees with m on the bytes at rb and the
+       tags at rt (SameBytesTags). Then the system transition in m2
+       gives the same new global registers and new thread, and a new
+       memory m2' that agrees with m' on the bytes at rb and the tags
+       at rt. *)
   Definition SysValid : Prop :=
     forall g m t o g' m' t',
       sys g m t o = Some (g', m', t') ->
       t'.(trustedStackCapReg) = t.(trustedStackCapReg) /\
         SysStep (trustedStackRegion t) m (viewThread m t) m' (viewThread m' t') o /\
-        (forall (r : Addr -> bool) m2,
-            SubsetB (trustedStackRegion t) r ->
-            SubsetB (region (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr)) r ->
+        (forall (rb rt : Addr -> bool) m2,
+            SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt ->
+            (forall cu i,
+                StackCap (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
+                SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) ->
             (forall cu i, o = CompartmentCall (Sealed (inr exportKey) cu i) ->
-                          SubsetB i.(addrs) r) ->
-            SameOn r m m2 ->
-            exists m2', sys g m2 t o = Some (g', m2', t') /\ SameOn r m' m2').
+                          SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) ->
+            SameBytesTags rb rt m m2 ->
+            exists m2', sys g m2 t o = Some (g', m2', t') /\ SameBytesTags rb rt m' m2').
 End Machine.

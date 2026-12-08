@@ -166,7 +166,7 @@ Section ThreadInvariantPreserved.
 
     Lemma stack_cap_ok sp cu i : ValOk S sp -> StackCap sp cu i -> SubsetB i.(addrs) S.
     Proof.
-      intros hok [hsp hsl]. exact (okStoreLocal _ _ _ (proj1 (hok _ hsp)) hsl).
+      intros hok (hsp & hsl & _). exact (okStoreLocal _ _ _ (proj1 (hok _ hsp)) hsl).
     Qed.
 
     Lemma CalleeStack_ok sp sp' :
@@ -255,7 +255,7 @@ Section ThreadInvariantPreserved.
   Proof.
     intros hown hn hmem (_ & hregs & _) hex.
     pose proof (this_In _ _ _ _ hn) as hin.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & _) & _ & _ & _ & _ & hsys).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & _) & _ & _ & _ & _ & hsys & _).
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     { (* the thread had entered the system: memory is unchanged *)
       destruct (hsys eq_refl) as (-> & _). exact hmem. }
@@ -522,7 +522,7 @@ Section ThreadInvariantPreserved.
       + exact (sys_MemOk pre o post m1 t1 m' hown hn hmem1 hok1 hso hstores).
       + assert (href : forall r, out = CompartmentCall r -> CapOk (stackOf o) r).
         { intros r ->. destruct hok as (_ & hregs & _).
-          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _ & hsysE).
+          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _ & hsysE & _).
           destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
           - (* the thread had entered the system: r comes from the
                registers alone *)

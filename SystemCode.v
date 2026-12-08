@@ -36,7 +36,7 @@ Section SystemCode.
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: the instruction changes
          nothing *)
-      destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & _ & hsys).
+      destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & _ & hsys & _).
       destruct (hsys epc) as (-> & _). apply SameOn_refl.
     - (* otherwise every cap the thread can reach satisfies condition 4,
          so no unsealed one has an address in the system's code *)
@@ -111,7 +111,8 @@ Section SystemCode.
                   SameOn (visibleExceptSysCode o) mA' mB'.
   Proof.
     intros hown hin hmem hok hpc.
-    apply (thread_confidentiality_reachable owns layoutOk execValid sysValid).
+    apply (thread_confidentiality_reachable owns layoutOk execValid sysValid
+             (visibleExceptSysCode o) (visibleExceptSysCode o)).
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
@@ -121,20 +122,31 @@ Section SystemCode.
       destruct (okAddrs _ _ _ hcok a ha) as [h | h].
       - apply own_visible. unfold ownB. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec owns a) h). apply orb_true_r. }
-    unfold visibleExceptSysCode. split; [| split].
-    - intros cu i hr a ha. rewrite (hvis _ a hr ha). cbn.
+    assert (hun : forall cu i, ReachableCap mA (heldAllRegs (viewThread mA t)) (Unsealed cu i) ->
+                               SubsetB i.(addrs) (visibleExceptSysCode o)).
+    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_unsealed cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es).
-    - intros cu i hr a ha. rewrite (hvis _ a hr ha). cbn.
+               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es). }
+    assert (hent : forall cu i,
+               ReachableCap mA (heldAllRegs (viewThread mA t)) (Sealed (inr exportKey) cu i) ->
+               SubsetB i.(addrs) (visibleExceptSysCode o)).
+    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_data exportKey cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es).
-    - rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
+               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es). }
+    assert (hts : SubsetB (trustedStackRegion t) (visibleExceptSysCode o)).
+    { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha. unfold visibleExceptSysCode.
       pose proof (trustedStack_sub o a ha) as hoa.
       rewrite (own_visible owns o a hoa). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
-      rewrite (proj2 (sysCodeShared _ layoutOk a es) o hin) in hoa. discriminate.
+      rewrite (proj2 (sysCodeShared _ layoutOk a es) o hin) in hoa. discriminate. }
+    split; [| split; [| split; [| split]]].
+    - intros cu i hr _. exact (hun cu i hr).
+    - intros (cu & i & e & _). rewrite e. apply (hun cu i). apply Refl. left. exact e.
+    - intros cu i hr _ _. exact (hun cu i hr).
+    - intros cu i hr. split; exact (hent cu i hr).
+    - split; exact hts.
   Qed.
 
   (* The same theorem as system_code_not_read, stated on whole states: it

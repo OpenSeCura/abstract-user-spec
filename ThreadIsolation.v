@@ -205,7 +205,7 @@ Section ThreadIsolation.
   Proof.
     intros hown hin hmem hok hex.
     pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 _ hin hmem hok hex) as hsame.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _ & _ & hsys).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _ & _ & hsys & _).
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: nothing changed *)
       destruct (hsys eq_refl) as (-> & -> & _). exact hok.
@@ -233,7 +233,7 @@ Section ThreadIsolation.
     ThreadOk owns o t m -> StackCap (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
     SubsetB i.(addrs) (stackOf o).
   Proof.
-    intros (_ & [hheld _] & _) [hsp hsl].
+    intros (_ & [hheld _] & _) (hsp & hsl & _).
     assert (hok : CapOk owns (stackOf o) (Unsealed cu i)).
     { apply hheld. unfold heldNonPccRegs, regList, savedList. rewrite hsp. left. reflexivity. }
     exact (okStoreLocal _ _ _ (proj1 hok) hsl).
