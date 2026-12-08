@@ -309,11 +309,11 @@ Section ThreadIsolation.
   (* ---------------------------------------------------------------- *)
 
   (* A step of thread o changes nothing in the memory of another thread ok *)
-  Lemma thread_step_same_on pre o post ok gs g m t gs' g' m' t' :
+  Lemma thread_step_same_on pre o post ok g m t g' m' t' :
     OwnsOk owns -> MemOk owns m ->
     owns = pre ++ o :: post -> ThreadOk owns o t m ->
     In ok (pre ++ post) ->
-    ThreadStep gs g m t gs' g' m' t' ->
+    ThreadStep g m t g' m' t' ->
     SameOn (ownB ok) m m'.
   Proof.
     intros hown hmem hsplit hok hk hstep.
@@ -321,7 +321,7 @@ Section ThreadIsolation.
     pose proof (others_In _ _ _ _ _ hsplit hk) as hink.
     assert (hother : forall a, ownB ok a = true -> stackOf o a = false /\ ~ SharedAddr owns a).
     { intros a ha. exact (other_not_stack pre o post ok a hown hsplit hk ha). }
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
     - exact (exec_same_on o _ g m t g' m' t' out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
     - apply SameOn_trans with (m2 := m1).
       + exact (exec_same_on o _ g m t g1 m1 t1 out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
@@ -338,7 +338,7 @@ Section ThreadIsolation.
   Lemma external_same_on s s' o :
     OwnsOk owns -> In o owns -> StepExternal s s' -> SameOn (ownB o) s.(mem) s'.(mem).
   Proof.
-    intros hown hin (_ & _ & _ & _ & hcells).
+    intros hown hin (_ & _ & _ & hcells).
     assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
                                   In b (capAddrBytes ca) -> deviceMem b = true -> False).
     { intros ca a b ha hoa hb hdb.
@@ -410,7 +410,7 @@ Section ThreadIsolation.
        Device memory is part of it.
      - Spill memory may change. It is in no thread's stack or trusted
        stack, and no thread has a cap with an address in it.
-     - globalRegs and globalSysRegs may change. They too are shared.
+     - globalRegs may change. It too is shared.
      - It is about one step, and it assumes the invariant of the state
        before the step. thread_invariant_preserved (in
        ThreadInvariantPreserved.v) shows the invariant still holds
@@ -438,7 +438,7 @@ Section ThreadIsolation.
       exists opre, o, opost, pre, t, t', post.
       assert (hsame : forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)).
       { intros oi hk.
-        exact (thread_step_same_on opre o opost oi _ _ _ t _ _ _ t' hown hmem hsplit hok hk hstep). }
+        exact (thread_step_same_on opre o opost oi _ _ t _ _ t' hown hmem hsplit hok hk hstep). }
       split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
       split; [exact hs |]. split; [exact hs' |]. split; [exact hsame |].
       intros ti hti.

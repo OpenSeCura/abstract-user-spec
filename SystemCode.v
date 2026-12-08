@@ -47,13 +47,13 @@ Section SystemCode.
   Qed.
 
   (* A step of one thread does not change the system's code *)
-  Lemma thread_step_sysCode o gs g m t gs' g' m' t' :
+  Lemma thread_step_sysCode o g m t g' m' t' :
     OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
-    ThreadStep gs g m t gs' g' m' t' ->
+    ThreadStep g m t g' m' t' ->
     SameOn sysCode m m'.
   Proof.
     intros hown hin hmem hok hstep.
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
     - exact (exec_sysCode o g m t g' m' t' out hin hmem hok hex).
     - apply (SameOn_trans sysCode m m1 m').
       + exact (exec_sysCode o g m t g1 m1 t1 out hin hmem hok hex).
@@ -73,8 +73,8 @@ Section SystemCode.
     intros (hown & hmem & hthreads) [(pre & t & t' & post & hs & hstep & hs') | hext].
     - rewrite hs in hthreads.
       destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
-      exact (thread_step_sysCode o _ _ _ t _ _ _ t' hown (this_In _ _ _ _ hsplit) hmem hok hstep).
-    - destruct hext as (_ & _ & _ & hbytes & hcells). split.
+      exact (thread_step_sysCode o _ _ t _ _ t' hown (this_In _ _ _ _ hsplit) hmem hok hstep).
+    - destruct hext as (_ & _ & hbytes & hcells). split.
       + intros a ha. symmetry. apply hbytes.
         * destruct (deviceMem a) eqn:ed; [| reflexivity].
           exfalso. exact (sysCodeNotDevice _ layoutOk a ha ed).
@@ -99,12 +99,12 @@ Section SystemCode.
      addresses. It is only about a step that starts with the program
      counter not at an address in the system's code; otherwise the step
      is the system's own. *)
-  Theorem system_code_not_read o t gs g mA mB gs' g' mA' t' :
+  Theorem system_code_not_read o t g mA mB g' mA' t' :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
     pcInSysCode (viewThread mA t).(pcc) = false ->
     SameOn (visibleExceptSysCode o) mA mB ->
-    ThreadStep gs g mA t gs' g' mA' t' ->
-    exists mB', ThreadStep gs g mB t gs' g' mB' t' /\
+    ThreadStep g mA t g' mA' t' ->
+    exists mB', ThreadStep g mB t g' mB' t' /\
                   SameOn (visibleExceptSysCode o) mA' mB'.
   Proof.
     intros hown hin hmem hok hpc.
@@ -147,13 +147,11 @@ Section SystemCode.
          forall sB preB postB,
            sB.(threads) = preB ++ t :: postB ->
            sB.(globalRegs) = sA.(globalRegs) ->
-           sB.(globalSysRegs) = sA.(globalSysRegs) ->
            SameOn (visibleExceptSysCode o) sA.(mem) sB.(mem) ->
            exists sB',
              StepThread sB sB' /\
                sB'.(threads) = preB ++ t' :: postB /\
                sB'.(globalRegs) = sA'.(globalRegs) /\
-               sB'.(globalSysRegs) = sA'.(globalSysRegs) /\
                SameOn (visibleExceptSysCode o) sA'.(mem) sB'.(mem)).
   Proof.
     intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
@@ -162,14 +160,14 @@ Section SystemCode.
     exists opre, o, opost, pre, t, t', post.
     split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
     split; [exact hs |]. split; [exact hs' |].
-    intros hpc sB preB postB hsB hg hgs hsame.
+    intros hpc sB preB postB hsB hg hsame.
     pose proof (this_In _ _ _ _ hsplit) as hin.
-    rewrite <- hg, <- hgs in hstep.
-    destruct (system_code_not_read o t _ _ _ _ _ _ _ t' hown hin hmem hok hpc hsame hstep)
+    rewrite <- hg in hstep.
+    destruct (system_code_not_read o t _ _ _ _ _ t' hown hin hmem hok hpc hsame hstep)
       as (mB' & hstepB & hsameB).
     exists {| mem := mB'; globalRegs := sA'.(globalRegs);
-              globalSysRegs := sA'.(globalSysRegs); threads := preB ++ t' :: postB |}.
-    split; [| split; [reflexivity | split; [reflexivity | split; [reflexivity | exact hsameB]]]].
+              threads := preB ++ t' :: postB |}.
+    split; [| split; [reflexivity | split; [reflexivity | exact hsameB]]].
     exists preB, t, t', postB. split; [exact hsB | split; [exact hstepB | reflexivity]].
   Qed.
 End SystemCode.

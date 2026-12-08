@@ -497,14 +497,14 @@ Section ThreadInvariantPreserved.
   (* One thread step                                                   *)
   (* ---------------------------------------------------------------- *)
 
-  Lemma thread_step_preserved pre o post gs g m t gs' g' m' t' :
+  Lemma thread_step_preserved pre o post g m t g' m' t' :
     OwnsOk owns -> MemOk m -> owns = pre ++ o :: post -> ThreadOk o t m ->
-    ThreadStep gs g m t gs' g' m' t' ->
+    ThreadStep g m t g' m' t' ->
     MemOk m' /\ ThreadOk o t' m'.
   Proof.
     intros hown hmem hn hok hstep.
     pose proof (this_In _ _ _ _ hn) as hin.
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
     2: pose proof (proj1 hsys) as hstores.
     - split.
       + exact (exec_MemOk pre o post g m t g' m' t' out hown hn hmem hok hex).
@@ -569,8 +569,8 @@ Section ThreadInvariantPreserved.
      What it does not say:
      - That there is a state satisfying the invariant to start from.
        No initial state is shown here.
-     - Anything about globalRegs and globalSysRegs: the invariant does
-       not constrain them. *)
+     - Anything about globalRegs: the invariant does not constrain
+       it. *)
   Theorem thread_invariant_preserved s s' :
     ThreadInvariant owns s -> Step s s' -> ThreadInvariant owns s'.
   Proof.
@@ -578,12 +578,12 @@ Section ThreadInvariantPreserved.
     - (* a thread stepped *)
       rewrite hs in hthreads.
       destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
-      destruct (thread_step_preserved opre o opost _ _ _ t _ _ _ t' hown hmem hsplit hok hstep)
+      destruct (thread_step_preserved opre o opost _ _ t _ _ t' hown hmem hsplit hok hstep)
         as [hmem' hok'].
       assert (hother : forall ok tk, In ok (opre ++ opost) ->
                                      ThreadOk ok tk s.(mem) -> ThreadOk ok tk s'.(mem)).
       { intros ok tk hk (htsp & hheld & hframes).
-        pose proof (thread_step_same_on owns layoutOk execValid opre o opost ok _ _ _ t _ _ _ t'
+        pose proof (thread_step_same_on owns layoutOk execValid opre o opost ok _ _ t _ _ t'
                       hown hmem hsplit hok hk hstep) as hsame.
         pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
@@ -601,7 +601,7 @@ Section ThreadInvariantPreserved.
       + apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
         apply in_or_app. right. exact hk.
     - (* an external event *)
-      pose proof hext as (hthr & _ & _ & _ & hcells).
+      pose proof hext as (hthr & _ & _ & hcells).
       split; [exact hown | split].
       + (* a cap readable now was readable before, at the same cell *)
         intros ca c b hrd hb.

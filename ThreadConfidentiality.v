@@ -472,11 +472,11 @@ Section ThreadConfidentiality.
      t). Take another memory mB that agrees with mA on r. It may differ
      in any way at the addresses outside r.
 
-     Suppose the thread takes a step from mA: the global registers
-     become gs' and g', the memory mA', and the thread t'.
+     Suppose the thread takes a step from mA: globalRegs
+     becomes g', the memory mA', and the thread t'.
 
      Then the thread can take the same step from mB: with the same new
-     global registers gs' and g', the same new thread t', and a new
+     globalRegs g', the same new thread t', and a new
      memory mB' that agrees with mA' on r.
 
      What it is for. It says a step of a thread depends only on the
@@ -508,16 +508,16 @@ Section ThreadConfidentiality.
        memory) and more is concluded.
      - It says the same step is possible from mB, not that it is the
        only one. Every result possible from mA is possible from mB. *)
-  Theorem thread_confidentiality_reachable r t gs g mA mB gs' g' mA' t' :
+  Theorem thread_confidentiality_reachable r t g mA mB g' mA' t' :
     ContainsReachable r mA t ->
     SameOn r mA mB ->
-    ThreadStep gs g mA t gs' g' mA' t' ->
-    exists mB', ThreadStep gs g mB t gs' g' mB' t' /\ SameOn r mA' mB'.
+    ThreadStep g mA t g' mA' t' ->
+    exists mB', ThreadStep g mB t g' mB' t' /\ SameOn r mA' mB'.
   Proof.
     intros hreach hsame hstep.
-    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out g' m' t' hex hsr hsys].
     - destruct (exec_transfer r g mA mB t g' m' t' out hreach hsame hex) as (n1 & hexB & hs1).
-      exists n1. split; [| exact hs1]. exact (StepUser gs g mB t g' n1 t' out hexB huser).
+      exists n1. split; [| exact hs1]. exact (StepUser g mB t g' n1 t' out hexB huser).
     - destruct (exec_transfer r g mA mB t g1 m1 t1 out hreach hsame hex) as (n1 & hexB & hs1).
       destruct (after_exec r g mA t g1 m1 t1 out hreach hex) as (hts1 & hsp1).
       pose proof (viewLocal _ layoutOk t1 _ _ (SameOn_sub _ _ _ _ hts1 hs1)) as hv1.
@@ -531,7 +531,7 @@ Section ThreadConfidentiality.
       { intros a ha. apply hts1. unfold trustedStackRegion in *. rewrite hsr in ha. exact ha. }
       pose proof (viewLocal _ layoutOk t' _ _ (SameOn_sub _ _ _ _ hts' hsn')) as hvn'.
       exists n'. split; [| exact hsn'].
-      apply (StepSystem gs g mB t g1 n1 t1 out gs' g' n' t' hexB hsr).
+      apply (StepSystem g mB t g1 n1 t1 out g' n' t' hexB hsr).
       rewrite hv1, hvn'. exact hsysB.
   Qed.
 
@@ -563,17 +563,17 @@ Section ThreadConfidentiality.
      The invariant is used for one thing: an instruction does not change
      the frames, so the top frame when the system transition happens is
      the top frame before the step. *)
-  Theorem thread_step_writes r o t gs g m gs' g' m' t' :
+  Theorem thread_step_writes r o t g m g' m' t' :
     OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
     ContainsReachable r m t ->
-    ThreadStep gs g m t gs' g' m' t' ->
+    ThreadStep g m t g' m' t' ->
     SameOutside m m' (fun a => r a || topFrameStack (viewThread m t) a).
   Proof.
     intros hown hin hmem hok hreach hstep.
     assert (hw : forall m2, SameOutside m m2 r ->
                             SameOutside m m2 (fun a => r a || topFrameStack (viewThread m t) a)).
     { intros m2 h. apply (SameOutside_weaken _ _ _ _ h). intros a ha. rewrite ha. reflexivity. }
-    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out gs' g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out g' m' t' hex hsr hsys].
     - exact (hw _ (exec_writes r g m t g' m' t' out hreach hex)).
     - apply SameOutside_trans with (m2 := m1).
       { exact (hw _ (exec_writes r g m t g1 m1 t1 out hreach hex)). }
@@ -597,11 +597,11 @@ Section ThreadConfidentiality.
      spill memory.
 
      Suppose mA satisfies the invariant for this thread (MemOk mA and
-     ThreadOk o t mA), and the thread takes a step from mA: the global
-     registers become gs' and g', the memory mA', and the thread t'.
+     ThreadOk o t mA), and the thread takes a step from mA: globalRegs
+     becomes g', the memory mA', and the thread t'.
 
      Then the thread can take the same step from mB: with the same new
-     global registers gs' and g', the same new thread t', and a new
+     globalRegs g', the same new thread t', and a new
      memory mB' that agrees with mA' on the addresses visible to the
      thread.
 
@@ -624,8 +624,8 @@ Section ThreadConfidentiality.
      What it does not say:
      - The other threads' registers do not appear at all: ThreadStep
        takes only the one thread t, so its step cannot depend on them.
-     - A thread's step may depend on shared memory, globalRegs and
-       globalSysRegs, and another thread may have changed them.
+     - A thread's step may depend on shared memory and globalRegs, and
+       another thread may have changed them.
      - It is about one step. To repeat it, the invariant must hold after
        the step (thread_invariant_preserved), and mA' and mB' agree on
        the visible addresses, which is the conclusion here.
@@ -633,11 +633,11 @@ Section ThreadConfidentiality.
        only one: a step may have more than one result (for example a
        compartment call may fail). Every result possible from mA is
        possible from mB. *)
-  Theorem thread_confidentiality o t gs g mA mB gs' g' mA' t' :
+  Theorem thread_confidentiality o t g mA mB g' mA' t' :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
     SameOn (visibleTo o) mA mB ->
-    ThreadStep gs g mA t gs' g' mA' t' ->
-    exists mB', ThreadStep gs g mB t gs' g' mB' t' /\ SameOn (visibleTo o) mA' mB'.
+    ThreadStep g mA t g' mA' t' ->
+    exists mB', ThreadStep g mB t g' mB' t' /\ SameOn (visibleTo o) mA' mB'.
   Proof.
     intros hown hin hmem hok. apply thread_confidentiality_reachable.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
@@ -666,13 +666,11 @@ Section ThreadConfidentiality.
         forall sB preB postB,
           sB.(threads) = preB ++ t :: postB ->
           sB.(globalRegs) = sA.(globalRegs) ->
-          sB.(globalSysRegs) = sA.(globalSysRegs) ->
           SameOn (visibleTo o) sA.(mem) sB.(mem) ->
           exists sB',
             StepThread sB sB' /\
               sB'.(threads) = preB ++ t' :: postB /\
               sB'.(globalRegs) = sA'.(globalRegs) /\
-              sB'.(globalSysRegs) = sA'.(globalSysRegs) /\
               SameOn (visibleTo o) sA'.(mem) sB'.(mem).
   Proof.
     intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
@@ -681,14 +679,14 @@ Section ThreadConfidentiality.
     exists opre, o, opost, pre, t, t', post.
     split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
     split; [exact hs |]. split; [exact hs' |].
-    intros sB preB postB hsB hg hgs hsame.
+    intros sB preB postB hsB hg hsame.
     pose proof (this_In _ _ _ _ hsplit) as hin.
-    rewrite <- hg, <- hgs in hstep.
-    destruct (thread_confidentiality o t _ _ _ _ _ _ _ t' hown hin hmem hok hsame hstep)
+    rewrite <- hg in hstep.
+    destruct (thread_confidentiality o t _ _ _ _ _ t' hown hin hmem hok hsame hstep)
       as (mB' & hstepB & hsameB).
     exists {| mem := mB'; globalRegs := sA'.(globalRegs);
-              globalSysRegs := sA'.(globalSysRegs); threads := preB ++ t' :: postB |}.
-    split; [| split; [reflexivity | split; [reflexivity | split; [reflexivity | exact hsameB]]]].
+              threads := preB ++ t' :: postB |}.
+    split; [| split; [reflexivity | split; [reflexivity | exact hsameB]]].
     exists preB, t, t', postB. split; [exact hsB | split; [exact hstepB | reflexivity]].
   Qed.
   (* The same theorem as thread_step_writes, stated on whole states: it
@@ -713,6 +711,6 @@ Section ThreadConfidentiality.
     split; [exact hs |]. split; [exact hs' |].
     intros r hreach.
     pose proof (this_In _ _ _ _ hsplit) as hin.
-    exact (thread_step_writes r o t _ _ _ _ _ _ t' hown hin hmem hok hreach hstep).
+    exact (thread_step_writes r o t _ _ _ _ t' hown hin hmem hok hreach hstep).
   Qed.
 End ThreadConfidentiality.

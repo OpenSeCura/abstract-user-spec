@@ -38,10 +38,6 @@ Class SystemParams `{CapDecode} := {
        caps. The spec never looks inside. *)
     SysRegs : Type;
 
-    (* The system registers shared by all threads (for example MTCC in
-       CHERIoT). They may hold caps. The spec never looks inside. *)
-    GlobalSysRegs : Type;
-
     (* stackExtend cu a: a is on the side of the stack pointer cu into
        which the stack extends, i.e. the unused side *)
     stackExtend : Addr -> Addr -> bool;
@@ -143,19 +139,18 @@ Section Machine.
                                     transitions change sysRegs *)
     }.
 
-  (* Every cap in the system is in memory, in a thread's registers (its
+  (* Every cap in the system is in memory or in a thread's registers (its
      ordinary registers, its program counter, its trusted-stack register
-     or its sysRegs), or in globalSysRegs. Only system transitions change
-     sysRegs and globalSysRegs. *)
+     or its sysRegs). Only system transitions change sysRegs.
+
+     A system register that is shared by all threads and never changes
+     (for example MTCC in CHERIoT, which points to the system's code) is
+     not part of the state: no rule reads it. *)
   Record State := {
       mem : Memory;
       (* Shared by all threads; plain bytes (for example the cycle
          counter); any instruction may read and change them *)
       globalRegs : Bytes;
-      (* Shared by all threads; may hold caps; ordinary code does not see
-         them, and only system transitions change them. An example would
-         be MTCC *)
-      globalSysRegs : GlobalSysRegs;
       threads : list Thread
     }.
 
@@ -264,7 +259,7 @@ Section Machine.
       readFaultContext : Memory -> Addr -> CapInfo -> option FaultContext;
 
       (* One instruction: new global registers, new memory, new thread,
-         outcome. It does not see globalSysRegs. Every instruction a
+         outcome. Every instruction a
          thread executes is one of these. The system's own code is not
          modelled as instructions: what it does is given by the system
          transitions (SysStep), each as one atomic step. *)
@@ -733,29 +728,28 @@ Section Machine.
 
   (* One step of one thread: an instruction, followed by the system
      transition if the instruction entered the system *)
-  Inductive ThreadStep (gs : GlobalSysRegs) (g : Bytes) (m : Memory) (t : Thread)
-    : GlobalSysRegs -> Bytes -> Memory -> Thread -> Prop :=
+  Inductive ThreadStep (g : Bytes) (m : Memory) (t : Thread)
+    : Bytes -> Memory -> Thread -> Prop :=
   | StepUser g' m' t' o
       (execPf : exec g m t g' m' t' o)
       (userPf : entersSystem o = false)
-    : ThreadStep gs g m t gs g' m' t'
-  | StepSystem g1 m1 t1 o gs' g' m' t'
+    : ThreadStep g m t g' m' t'
+  | StepSystem g1 m1 t1 o g' m' t'
       (execPf : exec g m t g1 m1 t1 o)
       (trustedStackPf : t'.(trustedStackCapReg) = t1.(trustedStackCapReg))
       (sysPf : SysStep (trustedStackRegion t1) m1 (viewThread m1 t1) m' (viewThread m' t') o)
-    : ThreadStep gs g m t gs' g' m' t'.
+    : ThreadStep g m t g' m' t'.
 
   (* One thread steps. Any thread may step at any time. *)
   Definition StepThread (s s' : State) : Prop :=
     exists pre t t' post,
       s.(threads) = pre ++ t :: post /\
-        ThreadStep s.(globalSysRegs) s.(globalRegs) s.(mem) t
-          s'.(globalSysRegs) s'.(globalRegs) s'.(mem) t' /\
+        ThreadStep s.(globalRegs) s.(mem) t s'.(globalRegs) s'.(mem) t' /\
         s'.(threads) = pre ++ t' :: post.
 
   (* An external event: a device changes its registers, or a context
      switch saves registers in spill memory. No thread executes.
-     - The threads and the global registers are the same.
+     - The threads and globalRegs are the same.
      - Every byte at an address outside deviceMem and outside spillMem is
        the same. So only device memory and spill memory change.
      - Every cell is one of:
@@ -769,7 +763,6 @@ Section Machine.
   Definition StepExternal (s s' : State) : Prop :=
     s'.(threads) = s.(threads) /\
       s'.(globalRegs) = s.(globalRegs) /\
-      s'.(globalSysRegs) = s.(globalSysRegs) /\
       (forall a, deviceMem a = false -> spillMem a = false ->
                  s'.(mem).(readByte) a = s.(mem).(readByte) a) /\
       forall ca,
