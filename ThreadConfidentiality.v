@@ -182,14 +182,6 @@ Section ThreadConfidentiality.
                     SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) /\
       (SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt).
 
-  Lemma SameBytesTags_sub rb rt r m m' :
-    SubsetB r rb -> SubsetB r rt -> SameBytesTags rb rt m m' -> SameOn r m m'.
-  Proof.
-    intros hb ht [h1 h2]. split.
-    - intros a ha. exact (h1 a (hb a ha)).
-    - intros ca (b & hin & hrb). apply h2. exists b. split; [exact hin | exact (ht b hrb)].
-  Qed.
-
   Lemma exec_transfer rb rt g mA mB t g1 m1 t1 out :
     ContainsReadable rb rt mA t -> SameBytesTags rb rt mA mB ->
     exec g mA t = (g1, m1, t1, out) ->
@@ -202,7 +194,7 @@ Section ThreadConfidentiality.
     - exact hpc.
     - exact htag.
     - exact hsame.
-    - exact (viewLocal _ layoutOk t _ _ (SameBytesTags_sub _ _ _ _ _ htsb htst hsame)).
+    - exact (viewLocal _ layoutOk t _ _ (SameBytesTags_sub _ _ _ _ _ _ htsb htst hsame)).
   Qed.
 
   (* After an instruction, the trusted stack and the addresses in the
@@ -452,9 +444,9 @@ Section ThreadConfidentiality.
 
   (* What it is. Take a thread t, with entry o in owns, and two memories
      mA and mB that agree on the addresses visible to that thread
-     (SameOn (visibleTo o) mA mB). They may differ in any way at the
-     hidden addresses: the other threads' stacks and trusted stacks, and
-     spill memory.
+     (SameBytesTags (visibleTo o) (visibleTo o) mA mB). They may differ
+     in any way at the hidden addresses: the other threads' stacks and
+     trusted stacks, and spill memory.
 
      Suppose mA satisfies the invariant for this thread (MemOk mA and
      ThreadOk o t mA), and the thread takes a step from mA: globalRegs
@@ -495,9 +487,9 @@ Section ThreadConfidentiality.
      from mB is the only one. *)
   Theorem thread_confidentiality o t g mA mB g' mA' t' :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
-    SameOn (visibleTo o) mA mB ->
+    SameBytesTags (visibleTo o) (visibleTo o) mA mB ->
     ThreadStep g mA t g' mA' t' ->
-    exists mB', ThreadStep g mB t g' mB' t' /\ SameOn (visibleTo o) mA' mB'.
+    exists mB', ThreadStep g mB t g' mB' t' /\ SameBytesTags (visibleTo o) (visibleTo o) mA' mB'.
   Proof.
     intros hown hin hmem hok.
     apply (thread_confidentiality_reachable (visibleTo o) (visibleTo o)).
@@ -531,12 +523,12 @@ Section ThreadConfidentiality.
         forall sB preB postB,
           sB.(threads) = preB ++ t :: postB ->
           sB.(globalRegs) = sA.(globalRegs) ->
-          SameOn (visibleTo o) sA.(mem) sB.(mem) ->
+          SameBytesTags (visibleTo o) (visibleTo o) sA.(mem) sB.(mem) ->
           exists sB',
             StepThread sB sB' /\
               sB'.(threads) = preB ++ t' :: postB /\
               sB'.(globalRegs) = sA'.(globalRegs) /\
-              SameOn (visibleTo o) sA'.(mem) sB'.(mem).
+              SameBytesTags (visibleTo o) (visibleTo o) sA'.(mem) sB'.(mem).
   Proof.
     intros (hown & hmem & hthreads) (pre & t & t' & post & hs & hstep & hs').
     pose proof hthreads as hth. rewrite hs in hth.

@@ -404,24 +404,13 @@ Section Machine.
      permissions: a byte with Load, a tag with Load and LoadCap. So what
      an instruction may read is two sets of addresses, not one.
      ExecValid and SysValid below use it to say: if two memories agree
-     on what may be read, then what is read out of them is the same. *)
+     on what may be read, then what is read out of them is the same.
+     With rb = rt it is also how "this memory was not changed" is said:
+     thread_isolation concludes it of every other thread's memory. *)
   Definition SameBytesTags (rb rt : Addr -> bool) (m m' : Memory) : Prop :=
     (forall a, rb a = true -> m.(readByte) a = m'.(readByte) a) /\
       (forall ca, (exists b, In b (capAddrBytes ca) /\ rt b = true) ->
                   m.(readTag) ca = m'.(readTag) ca).
-
-  (* What it is. m and m' agree on the addresses r, bytes and tags:
-     - every byte at an address in r is the same in both;
-     - the tag of every cell that has at least one address in r is the
-       same in both.
-
-     What it is for. It is how "this memory was not changed" is said.
-     thread_isolation concludes it of every other thread's memory. It
-     is also used in the assumptions in LayoutOk (ThreadInvariant.v), to
-     say: if two memories agree (SameOn) on certain addresses, then what
-     is read out of them is the same. *)
-  Definition SameOn (r : Addr -> bool) (m m' : Memory) : Prop :=
-    SameBytesTags r r m m'.
 
   (* What it is. m and m' are the same everywhere except at the
      addresses r:

@@ -512,9 +512,10 @@ Section ThreadInvariant.
            memory m' after it. If
            - first premise: t' has the same trusted-stack register as t
              (its other registers and program counter may differ), and
-           - second premise, SameOn (trustedStackRegion t) m m': m and
-             m' agree on the addresses in that register's cap, i.e. on
-             the trusted stack (they may differ everywhere else),
+           - second premise, SameBytesTags (trustedStackRegion t)
+             (trustedStackRegion t) m m': m and m' agree on the
+             addresses in that register's cap, i.e. on the trusted
+             stack (they may differ everywhere else),
            then the list of frames viewThread reads for t' in m' is the
            same as for t in m.
 
@@ -557,7 +558,7 @@ Section ThreadInvariant.
            then overwrite them. *)
         tsLocal : forall t t' m m',
           t'.(trustedStackCapReg) = t.(trustedStackCapReg) ->
-          SameOn (trustedStackRegion t) m m' ->
+          SameBytesTags (trustedStackRegion t) (trustedStackRegion t) m m' ->
           (viewThread m' t').(trustedStack) = (viewThread m t).(trustedStack);
 
         (* What it is. A thread's view has three parts. Two of them, the
@@ -574,7 +575,7 @@ Section ThreadInvariant.
            (thread_isolation, first half). By this assumption t's view
            is then unchanged. *)
         viewLocal : forall t m m',
-          SameOn (trustedStackRegion t) m m' ->
+          SameBytesTags (trustedStackRegion t) (trustedStackRegion t) m m' ->
           viewThread m' t = viewThread m t
       }.
 

@@ -590,7 +590,7 @@ Section ThreadInvariantPreserved.
       { intros ok tk hk (htsp & hheld & hframes).
         pose proof (thread_step_same_on owns layoutOk execValid sysValid opre o opost ok _ _ t _ _ t'
                       hown hmem hsplit hok hk hstep) as hsame.
-        pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
+        pose proof (viewLocal _ layoutOk tk _ _ (SameBytesTags_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
         - rewrite hv. exact hheld.
         - rewrite hv. exact hframes. }
@@ -622,7 +622,7 @@ Section ThreadInvariantPreserved.
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
         pose proof (external_same_on owns layoutOk s s' ok hown hk hext) as hsame.
-        pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
+        pose proof (viewLocal _ layoutOk tk _ _ (SameBytesTags_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
         * rewrite hv. exact hheld.
         * rewrite hv. exact hframes.

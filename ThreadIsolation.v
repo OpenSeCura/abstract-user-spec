@@ -75,19 +75,20 @@ Section ThreadIsolation.
   (* Regions                                                           *)
   (* ---------------------------------------------------------------- *)
 
-  Lemma SameOn_trans r m1 m2 m3 : SameOn r m1 m2 -> SameOn r m2 m3 -> SameOn r m1 m3.
+  Lemma SameBytesTags_trans r m1 m2 m3 : SameBytesTags r r m1 m2 -> SameBytesTags r r m2 m3 -> SameBytesTags r r m1 m3.
   Proof.
     intros [hb1 ht1] [hb2 ht2]. split.
     - intros a ha. rewrite (hb1 a ha). exact (hb2 a ha).
     - intros ca hca. rewrite (ht1 ca hca). exact (ht2 ca hca).
   Qed.
 
-  Lemma SameOn_sub r r' m m' :
-    (forall a, r' a = true -> r a = true) -> SameOn r m m' -> SameOn r' m m'.
+  Lemma SameBytesTags_sub rb rt rb' rt' m m' :
+    SubsetB rb' rb -> SubsetB rt' rt ->
+    SameBytesTags rb rt m m' -> SameBytesTags rb' rt' m m'.
   Proof.
-    intros hsub [hb ht]. split.
-    - intros a ha. exact (hb a (hsub a ha)).
-    - intros ca (b & hin & hb'). apply ht. exists b. split; [exact hin | exact (hsub b hb')].
+    intros hb ht [h1 h2]. split.
+    - intros a ha. exact (h1 a (hb a ha)).
+    - intros ca (b & hin & hrb). apply h2. exists b. split; [exact hin | exact (ht b hrb)].
   Qed.
 
   Lemma same_cell ca a b :
@@ -98,7 +99,7 @@ Section ThreadIsolation.
 
   Lemma SameOutside_SameOn r r2 m m' :
     SameOutside m m' r -> Aligned r2 -> (forall a, r2 a = true -> r a = false) ->
-    SameOn r2 m m'.
+    SameBytesTags r2 r2 m m'.
   Proof.
     intros [hb ht] hal hdis. split.
     - intros a ha. exact (hb a (hdis a ha)).
@@ -163,7 +164,7 @@ Section ThreadIsolation.
   Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
     exec g m t = (g1, m1, t1, out) -> Aligned r ->
     (forall a p, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False) ->
-    SameOn r m m1.
+    SameBytesTags r r m m1.
   Proof.
     intros hex hal noReach.
     destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
@@ -187,7 +188,7 @@ Section ThreadIsolation.
   Lemma exec_same_on o r g m t g1 m1 t1 out :
     In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t = (g1, m1, t1, out) ->
     Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
-    SameOn r m m1.
+    SameBytesTags r r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
     apply (exec_same_on_unreachable r g m t g1 m1 t1 _ hex hal).
@@ -265,12 +266,15 @@ Section ThreadIsolation.
 
   (* If memory agrees on a thread's stack and trusted stack, it agrees on
      the trusted stack named by the thread's register *)
-  Lemma SameOn_trustedStackRegion o t m m' :
+  Lemma SameBytesTags_trustedStackRegion o t m m' :
     viewVal t.(trustedStackCapReg) = inl o.(trustedStackCap) ->
-    SameOn (ownB o) m m' -> SameOn (trustedStackRegion t) m m'.
+    SameBytesTags (ownB o) (ownB o) m m' -> SameBytesTags (trustedStackRegion t) (trustedStackRegion t) m m'.
   Proof.
-    intros htsp. apply SameOn_sub. intros a ha. apply trustedStack_sub.
-    unfold trustedStackRegion in ha. rewrite htsp in ha. exact ha.
+    intros htsp.
+    assert (hs : SubsetB (trustedStackRegion t) (ownB o)).
+    { intros a ha. apply trustedStack_sub.
+      unfold trustedStackRegion in ha. rewrite htsp in ha. exact ha. }
+    exact (SameBytesTags_sub _ _ _ _ m m' hs hs).
   Qed.
 
   (* A system transition changes only the thread's own memory *)
@@ -318,7 +322,7 @@ Section ThreadIsolation.
     owns = pre ++ o :: post -> ThreadOk owns o t m ->
     In ok (pre ++ post) ->
     ThreadStep g m t g' m' t' ->
-    SameOn (ownB ok) m m'.
+    SameBytesTags (ownB ok) (ownB ok) m m'.
   Proof.
     intros hown hmem hsplit hok hk hstep.
     pose proof (this_In _ _ _ _ hsplit) as hin.
@@ -328,7 +332,7 @@ Section ThreadIsolation.
     destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
     2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
     - exact (exec_same_on o _ g m t g' m' t' _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
-    - apply SameOn_trans with (m2 := m1).
+    - apply SameBytesTags_trans with (m2 := m1).
       + exact (exec_same_on o _ g m t g1 m1 t1 _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
       + pose proof (exec_ThreadOk o g m t g1 m1 t1 _ hown hin hmem hok hex) as hok1.
         apply (SameOutside_SameOn (ownB o)).
@@ -341,7 +345,7 @@ Section ThreadIsolation.
 
   (* An external step changes no thread's stack or trusted stack *)
   Lemma external_same_on s s' o :
-    OwnsOk owns -> In o owns -> StepExternal s s' -> SameOn (ownB o) s.(mem) s'.(mem).
+    OwnsOk owns -> In o owns -> StepExternal s s' -> SameBytesTags (ownB o) (ownB o) s.(mem) s'.(mem).
   Proof.
     intros hown hin (_ & _ & _ & hcells).
     assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
@@ -391,7 +395,8 @@ Section ThreadIsolation.
        other thread's registers are unchanged.
      - For every other thread's entry oi in owns: the memory before and
        after the step agree on that thread's stack and trusted stack
-       (SameOn (ownB oi)). So every other thread's memory is unchanged.
+       (SameBytesTags (ownB oi) (ownB oi)). So every other thread's
+       memory is unchanged.
      - For every other thread ti: its view is the same before and after
        the step.
 
@@ -429,11 +434,11 @@ Section ThreadIsolation.
         owns = opre ++ o :: opost /\ length opre = length pre /\
           s.(threads) = pre ++ t :: post /\
           s'.(threads) = pre ++ t' :: post /\
-          (forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+          (forall oi, In oi (opre ++ opost) -> SameBytesTags (ownB oi) (ownB oi) s.(mem) s'.(mem)) /\
           (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti))
     \/
     (s'.(threads) = s.(threads) /\
-       (forall oi, In oi owns -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+       (forall oi, In oi owns -> SameBytesTags (ownB oi) (ownB oi) s.(mem) s'.(mem)) /\
        (forall ti, In ti s.(threads) -> viewThread s'.(mem) ti = viewThread s.(mem) ti)).
   Proof.
     intros (hown & hmem & hthreads) [(pre & t & t' & post & hs & hstep & hs') | hext].
@@ -441,7 +446,7 @@ Section ThreadIsolation.
       rewrite hs in hthreads.
       destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
       exists opre, o, opost, pre, t, t', post.
-      assert (hsame : forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)).
+      assert (hsame : forall oi, In oi (opre ++ opost) -> SameBytesTags (ownB oi) (ownB oi) s.(mem) s'.(mem)).
       { intros oi hk.
         exact (thread_step_same_on opre o opost oi _ _ t _ _ t' hown hmem hsplit hok hk hstep). }
       split; [exact hsplit |]. split; [exact (Forall2_length hpre) |].
@@ -454,14 +459,14 @@ Section ThreadIsolation.
         - destruct (Forall2_In_r _ _ _ _ hpost hti) as (oi & hk & h).
           exists oi. split; [apply in_or_app; right; exact hk | exact h]. }
       destruct hex as (oi & hk & (htsp & _)).
-      exact (viewLocal _ layoutOk ti _ _ (SameOn_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
+      exact (viewLocal _ layoutOk ti _ _ (SameBytesTags_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
     - right.
       split; [exact (proj1 hext) |]. split.
       + intros oi hin. exact (external_same_on s s' oi hown hin hext).
       + intros ti hti.
         destruct (Forall2_In_r _ _ _ _ hthreads hti) as (oi & hin & (htsp & _)).
         exact (viewLocal _ layoutOk ti _ _
-                 (SameOn_trustedStackRegion oi ti _ _ htsp (external_same_on s s' oi hown hin hext))).
+                 (SameBytesTags_trustedStackRegion oi ti _ _ htsp (external_same_on s s' oi hown hin hext))).
   Qed.
 
   (* What it is. thread_isolation with a single conclusion, the first
@@ -489,7 +494,7 @@ Section ThreadIsolation.
       owns = opre ++ o :: opost /\ length opre = length pre /\
         s.(threads) = pre ++ t :: post /\
         s'.(threads) = pre ++ t' :: post /\
-        (forall oi, In oi (opre ++ opost) -> SameOn (ownB oi) s.(mem) s'.(mem)) /\
+        (forall oi, In oi (opre ++ opost) -> SameBytesTags (ownB oi) (ownB oi) s.(mem) s'.(mem)) /\
         (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti).
   Proof.
     intros hinv hstep hne.
