@@ -89,7 +89,15 @@ Class SystemParams `{CapDecode} := {
        to a sentry, and what it seals then becomes the program counter,
        so an unconstrained return address could have an address in
        another thread's stack. This region is the constraint: every
-       address in the cap the return address seals is in sysCode. *)
+       address in the cap the return address seals is in sysCode.
+
+       A thread never has an unsealed cap with an address in sysCode
+       (CapOk condition 4 in ThreadInvariant.v). It may have sentries
+       into it: the return address above, and in an implementation the
+       sentry it jumps to in order to make a compartment call. When the
+       program counter is at an address in sysCode, the thread has
+       entered the system, and its next step is a system transition and
+       nothing else (see ExecValid). *)
     sysCode : Addr -> bool;
 
     (* The addresses of device registers (memory-mapped I/O).
@@ -411,10 +419,24 @@ Section Machine.
   Definition IsRetToken (x : CapOrBytes) : Prop :=
     exists cu i,
       x = inl (Sealed (inl RetSentry) cu i) /\
-        (* it points into the system's code *)
+        (* jumping to it puts the program counter at an address in the
+           system's code *)
+        sysCode cu = true /\
+        (* every address in it is in the system's code *)
         SubsetB i.(addrs) sysCode /\
         (* which, not being a stack, cannot hold Local caps *)
         i.(rights).(canStore) Label.Local = false.
+
+  (* The program counter x is at an address in the system's code: x is
+     an unsealed cap whose cursor is in sysCode. The thread has then
+     entered the system (by jumping to one of the system's sentries, or
+     because the system resumed it at a saved return address that was
+     the system's own). *)
+  Definition pcInSysCode (x : CapOrBytes) : bool :=
+    match x with
+    | inl (Unsealed cu _) => sysCode cu
+    | _ => false
+    end.
 
   Definition pcAddr (x : CapOrBytes) (a : Addr) : Prop :=
     forall cu i, x = inl (Unsealed cu i) -> a = cu.
@@ -656,18 +678,20 @@ Section Machine.
           if f.(handling) then SysHandlerReturn f rest else SysReturn false.
 
     (* Outside the thread's trusted stack, the only caps the system stores
-       are ones the thread already held, and it stores them only in
-       cells all of whose addresses are in the thread's stack pointer.
+       are ones the thread already held in its registers, and it stores
+       them only in cells all of whose addresses are in the thread's
+       stack pointer. The program counter is never stored (a fault
+       context has only its address).
        So every cell that holds a cap afterwards is one of:
        - unchanged (its bytes and its tag);
        - a cell with an address in the trusted stack;
        - a cell all of whose addresses are in the stack pointer, holding
-         a cap the thread held. *)
+         a cap that was in one of the thread's registers. *)
     Definition SysStores : Prop :=
       forall ca d, readCap m' ca = Some d ->
                    SameCapAddr m m' ca \/
                      (exists a, In a (capAddrBytes ca) /\ trustedStackMem a = true) \/
-                     (heldAllRegs v d /\
+                     (heldNonPccRegs v d /\
                         forall a, In a (capAddrBytes ca) ->
                                   region v.(regContext).(crossCompartmentSaves).(stackPtr) a = true).
 
@@ -794,7 +818,15 @@ Section Machine.
        m2 that agrees with m on r, and in which the thread's view is the
        same. Then the same instruction can execute in m2, with the same
        new global registers, new thread and outcome, and a new memory
-       m2' that agrees on r with m'.
+       m2' that agrees on r with m';
+     - if the program counter before the instruction is at an address in
+       the system's code (pcInSysCode), the thread has entered the
+       system, and the instruction does nothing but hand over to it:
+       memory and the thread are unchanged, and the outcome is one that
+       enters the system. All that the system does is in the system
+       transition that follows in the same step. If the outcome is
+       CompartmentCall r, then r is data-reachable from the registers
+       alone, not from the program counter.
      "Held before" means in the registers or the program counter before
      the instruction. So a new register may be derived from the program
      counter. *)
@@ -814,5 +846,9 @@ Section Machine.
             (forall a p, ReachableAddr m (heldAllRegs (viewThread m t)) a p -> r a = true) ->
             SameOn r m m2 ->
             viewThread m2 t = viewThread m t ->
-            exists m2', exec g m2 t g' m2' t' o /\ SameOn r m' m2').
+            exists m2', exec g m2 t g' m2' t' o /\ SameOn r m' m2') /\
+        (pcInSysCode (viewThread m t).(pcc) = true ->
+         m' = m /\ t' = t /\ entersSystem o = true /\
+           forall r, o = CompartmentCall r ->
+                     ReachableCap m (heldNonPccRegs (viewThread m t)) r).
 End Machine.

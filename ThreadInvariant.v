@@ -8,9 +8,11 @@ Set Primitive Projections.
 
    In reading order:
    - ThreadOwns, owns: which memory belongs to which thread.
-   - InfoOk, CapOk:    the condition every cap of a thread must satisfy.
+   - InfoOk, SysSealed, CapOk:
+                       the condition every cap of a thread must satisfy.
    - MemOk:            the same, for caps stored in memory.
    - FrameOk:          the same, for caps stored in a trusted-stack frame.
+   - PcOk, RegsOk:     the same, for the program counter and registers.
    - ThreadOk:         one thread's part of the invariant.
    - OwnsOk:           the threads' memories do not overlap.
    - ThreadInvariant:  all of the above together.
@@ -120,19 +122,35 @@ Section ThreadInvariant.
                        SubsetB i.(addrs) S
       }.
 
-    (* What it is. CapOk S c: the CapInfo of the cap c satisfies InfoOk S.
-       "Conditions 1, 2, 3" of CapOk are those of InfoOk.
+    (* What it is. If the cap c has an address in the system's code,
+       then c is a sentry, and the address it leads to (its cursor) is
+       in the system's code.
 
-       What it is for. It is InfoOk said of a cap. It is a property of
-       the cap itself, judged against S; it says nothing about where the
-       cap is. The definitions below say which caps must satisfy it:
-       those stored in memory (MemOk), those in a frame (FrameOk) and
-       those in a thread's registers (ThreadOk).
+       What it is for. It is condition 4 of CapOk. A thread then has no
+       unsealed cap with an address in the system's code, so it cannot
+       read or write the system's code. All it can do with such a cap is
+       jump to it, and that enters the system (see ExecValid). *)
+    Definition SysSealed (c : Cap) : Prop :=
+      forall a, (infoOf c).(addrs) a = true -> sysCode a = true ->
+                exists s cu i, c = Sealed (inl s) cu i /\ sysCode cu = true.
 
-       A sealed cap is judged exactly as an unsealed one: it can later
-       be unsealed, so what is inside it must already satisfy the
-       conditions. *)
-    Definition CapOk (S : Addr -> bool) (c : Cap) : Prop := InfoOk S (infoOf c).
+    (* What it is. CapOk S c:
+       - the CapInfo of the cap c satisfies InfoOk S. "Conditions 1, 2,
+         3" of CapOk are those of InfoOk;
+       - condition 4: c satisfies SysSealed.
+
+       What it is for. It is a property of the cap itself, judged
+       against S; it says nothing about where the cap is. The
+       definitions below say which caps must satisfy it: those stored in
+       memory (MemOk), those in a frame (FrameOk) and those in a
+       thread's registers (ThreadOk).
+
+       For conditions 1, 2, 3 a sealed cap is judged exactly as an
+       unsealed one: it can later be unsealed, so what is inside it must
+       already satisfy the conditions. Condition 4 is the only one that
+       looks at the seal. *)
+    Definition CapOk (S : Addr -> bool) (c : Cap) : Prop :=
+      InfoOk S (infoOf c) /\ SysSealed c.
 
     (* CapOk for a value that is either a cap or bytes: if it is a cap,
        the cap satisfies CapOk S. Bytes always satisfy it. *)
@@ -219,12 +237,34 @@ Section ThreadInvariant.
         CapOk S f.(callee).(globals) /\
         SubsetB (region f.(saved).(stackPtr)) S.
 
+    (* What it is. PcOk S x says of the program counter x:
+       - if x is a cap, its CapInfo satisfies InfoOk S (conditions 1, 2,
+         3 of CapOk);
+       - if x is not at an address in the system's code (pcInSysCode),
+         then it also satisfies condition 4 of CapOk.
+
+       What it is for. The program counter is the one place where a
+       sentry gets unsealed. So when the thread has jumped to one of the
+       system's sentries, the program counter is an unsealed cap with
+       addresses in the system's code, and condition 4 cannot hold of
+       it. PcOk allows exactly that case. ExecValid says the next
+       instruction then does nothing but hand over to the system, so the
+       cap is never copied to a register. *)
+    Definition PcOk (S : Addr -> bool) (x : CapOrBytes) : Prop :=
+      (forall c, x = inl c -> InfoOk S (infoOf c)) /\
+        (pcInSysCode x = false -> ValOk S x).
+
+    (* Every cap in the registers of the view v satisfies CapOk S, and
+       the program counter satisfies PcOk S *)
+    Definition RegsOk (S : Addr -> bool) (v : ThreadView) : Prop :=
+      (forall c, heldNonPccRegs v c -> CapOk S c) /\ PcOk S v.(pcc).
+
     (* What it is. ThreadOk o t m relates one thread t to its entry o in
        owns, in memory m. With S being o's stack:
        1. The thread's trusted-stack register holds exactly o's
           trusted-stack cap.
-       2. Every cap in the thread's registers and program counter
-          satisfies CapOk S.
+       2. Every cap in the thread's registers satisfies CapOk S, and the
+          program counter satisfies PcOk S (RegsOk).
        3. Every frame on the thread's trusted stack satisfies FrameOk S.
 
        What it is for. It is one thread's part of the invariant. MemOk
@@ -244,7 +284,7 @@ Section ThreadInvariant.
          owns. *)
     Definition ThreadOk (o : ThreadOwns) (t : Thread) (m : Memory) : Prop :=
       viewVal t.(trustedStackCapReg) = inl o.(trustedStackCap) /\
-        (forall c, heldAllRegs (viewThread m t) c -> CapOk (stackOf o) c) /\
+        RegsOk (stackOf o) (viewThread m t) /\
         Forall (FrameOk (stackOf o)) (viewThread m t).(trustedStack).
 
     (* What it is. It is about owns alone, not the state:
@@ -322,14 +362,31 @@ Section ThreadInvariant.
 
            What it is for. The system gives the callee and a fault
            handler, a return address. By its definition (IsRetToken) it
-           is a sealed cap, all of its addresses are in the system's
-           code, and it does not canStore Local. With this assumption,
-           it satisfies CapOk S:
+           is a sentry that leads to an address in the system's code,
+           all of its addresses are in the system's code, and it does
+           not canStore Local. With this assumption, it satisfies
+           CapOk S:
            - condition 1 needs its addresses to be shared,
              which is this assumption;
            - condition 2 says nothing, as it has no address in S;
-           - condition 3 holds because it does not canStore Local. *)
+           - condition 3 holds because it does not canStore Local;
+           - condition 4 holds because it is a sentry that leads to an
+             address in the system's code. *)
         sysCodeShared : forall a, sysCode a = true -> SharedAddr a;
+
+        (* What it is. The system's code is made of whole cells, and no
+           address of it is a device register.
+
+           What it is for. system_code_unchanged (SystemCode.v) says no
+           step changes the system's code. An external step changes
+           device memory, and clears the tag of a cell with an address
+           in device memory. With this assumption such a cell has no
+           address in the system's code. Whole cells are also needed
+           for a thread's step: writing one byte clears the tag of its
+           whole cell, so a cell partly in the system's code could lose
+           its tag by a write to its other part. *)
+        sysCodeWhole : Aligned sysCode;
+        sysCodeNotDevice : forall a, sysCode a = true -> deviceMem a = false;
 
         (* What it is. Every address of the device registers is shared.
 
@@ -570,20 +627,40 @@ Section ThreadInvariant.
     Qed.
 
     Lemma CapOk_noAddrs o c : In o owns -> CapOk noAddrs c -> CapOk (stackOf o) c.
-    Proof. apply InfoOk_noAddrs. Qed.
+    Proof. intros hin [h1 h2]. split; [exact (InfoOk_noAddrs o _ hin h1) | exact h2]. Qed.
 
-    Lemma CapOk_attenuateCap S a c : CapOk S c -> CapOk S (attenuateCap a c).
+    (* An unsealed cap, or a cap sealed with a data key, satisfies
+       SysSealed only if it has no address in the system's code *)
+    Lemma SysSealed_unsealed cu i a :
+      SysSealed (Unsealed cu i) -> i.(addrs) a = true -> sysCode a = true -> False.
+    Proof. intros h ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+
+    Lemma SysSealed_data k cu i a :
+      SysSealed (Sealed (inr k) cu i) -> i.(addrs) a = true -> sysCode a = true -> False.
+    Proof. intros h ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+
+    (* A cap all of whose addresses are in an unsealed cap that
+       satisfies SysSealed, satisfies SysSealed *)
+    Lemma SysSealed_sub cu i c :
+      SysSealed (Unsealed cu i) -> SubsetB (infoOf c).(addrs) i.(addrs) -> SysSealed c.
     Proof.
-      destruct c as [cu i | k cu i]; cbn; intros h; [|exact h].
-      apply InfoOk_le with (i := i); [apply attenuate_le | exact h].
+      intros h hsub a ha hs. exfalso. exact (SysSealed_unsealed cu i a h (hsub a ha) hs).
     Qed.
 
     Lemma CapOk_Restrict S y z : Restrict y z -> CapOk S y -> CapOk S z.
     Proof.
       unfold Restrict. destruct y as [cu i | k cu i].
-      - intros (cu' & i' & -> & hle) h. exact (InfoOk_le _ _ _ hle h).
-      - intros (i' & -> & hle & _) h. exact (InfoOk_le _ _ _ hle h).
+      - intros (cu' & i' & -> & hle) [h1 h2]. split.
+        + exact (InfoOk_le _ _ _ hle h1).
+        + apply (SysSealed_sub cu i _ h2). exact (addrsLe _ _ hle).
+      - intros (i' & -> & hle & hge) [h1 h2]. split.
+        + exact (InfoOk_le _ _ _ hle h1).
+        + intros a ha hs. destruct (h2 a (addrsLe _ _ hle a ha) hs) as (s & cu' & i'' & e & hcu).
+          injection e as -> -> _. exists s, cu', i'. split; [reflexivity | exact hcu].
     Qed.
+
+    Lemma CapOk_attenuateCap S a c : CapOk S c -> CapOk S (attenuateCap a c).
+    Proof. apply CapOk_Restrict. apply attenuateCap_Restrict. Qed.
 
     Lemma cell_nonempty ca : 0 < CAPSIZE_BYTES -> exists b, In b (capAddrBytes ca).
     Proof.
@@ -621,31 +698,94 @@ Section ThreadInvariant.
       - exact (CapOk_Restrict _ _ _ yz IHy).
       - destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & ->).
         apply CapOk_attenuateCap.
-        exact (MemOk_covered o m a ca y hpos hin hmem IHx hcov hrd).
+        exact (MemOk_covered o m a ca y hpos hin hmem (proj1 IHx) hcov hrd).
+      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->).
+        split; [exact (proj1 IHy) |].
+        intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & ->).
+        split; [exact (proj1 IHy) |].
+        intros b hb hs. exfalso. exact (SysSealed_data k cy i b (proj2 IHy) hb hs).
+      - destruct yz as (cy & i & cu & -> & _ & ->).
+        split; [exact (proj1 IHy) |].
+        intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+    Qed.
+
+    (* What a sentry that satisfies CapOk S leads to, satisfies PcOk S *)
+    Lemma PcOk_sentry S s cu i : CapOk S (Sealed (inl s) cu i) -> PcOk S (inl (Unsealed cu i)).
+    Proof.
+      intros [h1 h2]. split.
+      - intros c e. injection e as <-. exact h1.
+      - cbn. intros hcu c e. injection e as <-. split; [exact h1 |].
+        intros a ha hs. exfalso.
+        destruct (h2 a ha hs) as (s' & cu' & i' & e & hcu'). injection e as _ <- _. congruence.
+    Qed.
+
+    (* A value that satisfies ValOk S satisfies PcOk S *)
+    Lemma PcOk_ValOk S x : ValOk S x -> PcOk S x.
+    Proof. intros h. split; [intros c e; exact (proj1 (h c e)) | intros _; exact h]. Qed.
+
+    (* So does everything that can become the program counter *)
+    Lemma ReachableExec_ok o m held0 :
+      0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
+      (forall c, held0 c -> CapOk (stackOf o) c) ->
+      forall c, ReachableExec m held0 c -> PcOk (stackOf o) (inl c).
+    Proof.
+      intros hpos hin hmem hH c [(cu & i & -> & _ & hr) | (y & hr & (s & cy & i & -> & ->))].
+      - apply PcOk_ValOk. intros c e. injection e as <-.
+        exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
+      - apply (PcOk_sentry _ s). exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
+    Qed.
+
+    (* Conditions 1, 2, 3 alone are also preserved by reachability. This
+       is used where the program counter may be at an address in the
+       system's code, so that it does not satisfy condition 4. *)
+    Lemma ReachableCap_infoOk o m held0 :
+      0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
+      (forall c, held0 c -> InfoOk (stackOf o) (infoOf c)) ->
+      forall c, ReachableCap m held0 c -> InfoOk (stackOf o) (infoOf c).
+    Proof.
+      intros hpos hin hmem hH c hr.
+      induction hr as [c inPf | y yPf IHy z yz | x xPf IHx y z xyz
+                      | x xPf IHx y yPf IHy z xyz | x xPf IHx y yPf IHy z xyz
+                      | y yPf IHy z yz].
+      - exact (hH c inPf).
+      - unfold Restrict in yz. destruct y as [cu i | k cu i].
+        + destruct yz as (cu' & i' & -> & hle). exact (InfoOk_le _ _ _ hle IHy).
+        + destruct yz as (i' & -> & hle & _). exact (InfoOk_le _ _ _ hle IHy).
+      - destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & ->).
+        pose proof (proj1 (MemOk_covered o m a ca y hpos hin hmem IHx hcov hrd)) as h.
+        destruct y as [cu i | k cu i]; cbn; [| exact h].
+        apply InfoOk_le with (i := i); [apply attenuate_le | exact h].
       - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->). exact IHy.
       - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & ->). exact IHy.
       - destruct yz as (cy & i & cu & -> & _ & ->). exact IHy.
     Qed.
 
-    (* So is everything that can become the program counter *)
-    Lemma ReachableExec_ok o m held0 :
-      0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
-      (forall c, held0 c -> CapOk (stackOf o) c) ->
-      forall c, ReachableExec m held0 c -> CapOk (stackOf o) c.
+    (* Every cap in the registers and the program counter satisfies
+       conditions 1, 2, 3 *)
+    Lemma RegsOk_infoOk S v :
+      RegsOk S v -> forall c, heldAllRegs v c -> InfoOk S (infoOf c).
     Proof.
-      intros hpos hin hmem hH c [(cu & i & -> & _ & hr) | (y & hr & (s & cy & i & -> & ->))].
-      - exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
-      - exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
+      intros [hregs [hpc _]] c [hc | hc]; [exact (hpc c hc) | exact (proj1 (hregs c hc))].
+    Qed.
+
+    (* If the program counter is not at an address in the system's code,
+       every cap in the registers and the program counter satisfies
+       CapOk S *)
+    Lemma RegsOk_user S v :
+      RegsOk S v -> pcInSysCode v.(pcc) = false -> forall c, heldAllRegs v c -> CapOk S c.
+    Proof.
+      intros [hregs [_ hpc]] hu c [hc | hc]; [exact (hpc hu c hc) | exact (hregs c hc)].
     Qed.
 
     (* An address a thread can reach is in its own stack or is shared *)
     Lemma ReachableAddr_ok o m held0 a p :
       0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
-      (forall c, held0 c -> CapOk (stackOf o) c) ->
+      (forall c, held0 c -> InfoOk (stackOf o) (infoOf c)) ->
       ReachableAddr m held0 a p -> stackOf o a = true \/ SharedAddr a.
     Proof.
       intros hpos hin hmem hH (cu & i & hr & _ & ha).
-      exact (okAddrs _ _ (ReachableCap_ok o m held0 hpos hin hmem hH _ hr) a ha).
+      exact (okAddrs _ _ (ReachableCap_infoOk o m held0 hpos hin hmem hH _ hr) a ha).
     Qed.
   End Owns.
 End ThreadInvariant.

@@ -249,7 +249,7 @@ Section ThreadConfidentiality.
     exists n1, exec g mB t g1 n1 t1 out /\ SameOn r m1 n1.
   Proof.
     intros (hun & _ & hts) hsame hex.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & hread).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & hread & _).
     apply (hread r mB).
     - intros a p (cu & i & hr & _ & ha). exact (hun cu i hr a ha).
     - exact hsame.
@@ -608,7 +608,7 @@ Section ThreadConfidentiality.
      It follows from thread_confidentiality_reachable with r := visibleTo o.
      MemOk and ThreadOk are used for one thing: every address in every cap
      the thread can reach is in the thread's stack or is shared
-     (ReachableCap_ok), so it is visible to the thread.
+     (ReachableCap_infoOk), so it is visible to the thread.
 
      What it is for. It is the confidentiality property: a thread's step
      does not depend on what is at the hidden addresses. So the thread
@@ -643,8 +643,8 @@ Section ThreadConfidentiality.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
                                (infoOf c).(addrs) a = true -> visibleTo o a = true).
     { intros c a hr ha.
-      pose proof (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem
-                    (proj1 (proj2 hok)) c hr) as hcok.
+      pose proof (ReachableCap_infoOk owns o mA _ (capsizePos _ layoutOk) hin hmem
+                    (RegsOk_infoOk owns _ _ (proj1 (proj2 hok))) c hr) as hcok.
       destruct (okAddrs _ _ _ hcok a ha) as [h | h].
       - apply own_visible. unfold ownB. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }

@@ -28,6 +28,8 @@ Section ThreadInvariantPreserved.
   Local Abbreviation FrameOk := (FrameOk owns).
   Local Abbreviation MemOk := (MemOk owns).
   Local Abbreviation ThreadOk := (ThreadOk owns).
+  Local Abbreviation PcOk := (PcOk owns).
+  Local Abbreviation RegsOk := (RegsOk owns).
 
   (* ---------------------------------------------------------------- *)
   (* Lists                                                             *)
@@ -90,31 +92,29 @@ Section ThreadInvariantPreserved.
       - intros h. apply Forall_forall. intros x hx c ->. exact (h c hx).
     Qed.
 
-    (* A thread's registers and program counter hold only Ok caps *)
+    (* RegsOk, register group by register group *)
     Definition ViewOk (v : ThreadView) : Prop :=
-      ValOk S v.(pcc) /\
+      PcOk S v.(pcc) /\
         Forall (ValOk S) (savedList v.(regContext).(crossCompartmentSaves)) /\
         Forall (ValOk S) v.(regContext).(argsRets) /\
         Forall (ValOk S) v.(regContext).(scratch).
 
-    Lemma heldAllRegs_ok_iff v : (forall c, heldAllRegs v c -> CapOk S c) <-> ViewOk v.
+    Lemma RegsOk_iff v : RegsOk S v <-> ViewOk v.
     Proof.
       split.
-      - intros h. split; [|split; [|split]].
-        + intros c e. apply h. left. exact e.
-        + apply Forall_ValOk_iff. intros c hc. apply h. right. unfold heldNonPccRegs, regList.
+      - intros [h hpc]. split; [exact hpc | split; [|split]].
+        + apply Forall_ValOk_iff. intros c hc. apply h. unfold heldNonPccRegs, regList.
           apply in_or_app. left. exact hc.
-        + apply Forall_ValOk_iff. intros c hc. apply h. right. unfold heldNonPccRegs, regList.
+        + apply Forall_ValOk_iff. intros c hc. apply h. unfold heldNonPccRegs, regList.
           apply in_or_app. right. apply in_or_app. left. exact hc.
-        + apply Forall_ValOk_iff. intros c hc. apply h. right. unfold heldNonPccRegs, regList.
+        + apply Forall_ValOk_iff. intros c hc. apply h. unfold heldNonPccRegs, regList.
           apply in_or_app. right. apply in_or_app. right. exact hc.
-      - intros (hpc & hsv & hargs & hscr) c [hc | hc].
-        + exact (hpc c hc).
-        + unfold heldNonPccRegs, regList in hc. apply in_app_or in hc. destruct hc as [hc | hc].
-          * exact (proj1 (Forall_ValOk_iff _) hsv c hc).
-          * apply in_app_or in hc. destruct hc as [hc | hc].
-            -- exact (proj1 (Forall_ValOk_iff _) hargs c hc).
-            -- exact (proj1 (Forall_ValOk_iff _) hscr c hc).
+      - intros (hpc & hsv & hargs & hscr). split; [| exact hpc]. intros c hc.
+        unfold heldNonPccRegs, regList in hc. apply in_app_or in hc. destruct hc as [hc | hc].
+        + exact (proj1 (Forall_ValOk_iff _) hsv c hc).
+        + apply in_app_or in hc. destruct hc as [hc | hc].
+          * exact (proj1 (Forall_ValOk_iff _) hargs c hc).
+          * exact (proj1 (Forall_ValOk_iff _) hscr c hc).
     Qed.
 
     Lemma savedList_inv s :
@@ -136,22 +136,33 @@ Section ThreadInvariantPreserved.
       constructor; [assumption | constructor; [assumption | constructor; assumption]].
     Qed.
 
-    Lemma ResumeAt_ok ret pc' : ValOk S ret -> ResumeAt ret pc' -> ValOk S pc'.
+    (* A cap restricted from an unsealed cap that satisfies CapOk S *)
+    Lemma CapOk_le cu i cu' i' :
+      CapInfo_le i' i -> CapOk S (Unsealed cu i) -> CapOk S (Unsealed cu' i').
     Proof.
-      unfold ResumeAt. intros hok h.
-      destruct ret as [[cu i | [[|] | dk] cu i] | b]; subst pc'; try apply ValOk_zero.
-      apply ValOk_inl. exact (hok _ eq_refl).
+      intros hle. apply CapOk_Restrict. exists cu', i'. split; [reflexivity | exact hle].
     Qed.
 
-    Lemma EnterAt_ok c a pc' : CapOk S c -> EnterAt c a pc' -> ValOk S pc'.
+    (* The saved return address may be one of the system's own. Then the
+       program counter is at an address in the system's code, which PcOk
+       allows. *)
+    Lemma ResumeAt_ok ret pc' : ValOk S ret -> ResumeAt ret pc' -> PcOk S pc'.
     Proof.
-      intros hok (cu & i & i' & -> & -> & hle & _). apply ValOk_inl.
-      exact (InfoOk_le owns S i i' hle hok).
+      unfold ResumeAt. intros hok h.
+      destruct ret as [[cu i | [[|] | dk] cu i] | b]; subst pc';
+        try (apply PcOk_ValOk; apply ValOk_zero).
+      exact (PcOk_sentry owns S _ cu i (hok _ eq_refl)).
+    Qed.
+
+    Lemma EnterAt_ok c a pc' : CapOk S c -> EnterAt c a pc' -> PcOk S pc'.
+    Proof.
+      intros hok (cu & i & i' & -> & -> & hle & _). apply PcOk_ValOk. apply ValOk_inl.
+      exact (CapOk_le cu i a i' hle hok).
     Qed.
 
     Lemma stack_cap_ok sp cu i : ValOk S sp -> StackCap sp cu i -> SubsetB i.(addrs) S.
     Proof.
-      intros hok [hsp hsl]. exact (okStoreLocal _ _ _ (hok _ hsp) hsl).
+      intros hok [hsp hsl]. exact (okStoreLocal _ _ _ (proj1 (hok _ hsp)) hsl).
     Qed.
 
     Lemma CalleeStack_ok sp sp' :
@@ -161,7 +172,7 @@ Section ThreadInvariantPreserved.
       intros hok (cu & i & cu' & i' & hstk & -> & hle & _).
       pose proof (stack_cap_ok sp cu i hok hstk) as hsub.
       destruct hstk as [hsp _]. split.
-      - apply ValOk_inl. exact (InfoOk_le owns S i i' hle (hok _ hsp)).
+      - apply ValOk_inl. exact (CapOk_le cu i cu' i' hle (hok _ hsp)).
       - rewrite hsp. exact hsub.
     Qed.
 
@@ -185,11 +196,12 @@ Section ThreadInvariantPreserved.
 
   Lemma IsRetToken_ok o x : In o owns -> IsRetToken x -> ValOk (stackOf o) x.
   Proof.
-    intros hin (cu & i & -> & hsub & hnl). apply ValOk_inl.
-    apply (InfoOk_noAddrs owns o i hin). constructor.
-    - intros a ha. right. exact (sysCodeShared _ layoutOk a (hsub a ha)).
-    - intros a _ e. discriminate e.
-    - intros h. rewrite hnl in h. discriminate.
+    intros hin (cu & i & -> & hcu & hsub & hnl). apply ValOk_inl. split.
+    - apply (InfoOk_noAddrs owns o i hin). constructor.
+      + intros a ha. right. exact (sysCodeShared _ layoutOk a (hsub a ha)).
+      + intros a _ e. discriminate e.
+      + intros h. rewrite hnl in h. discriminate.
+    - intros a _ _. exists RetSentry, cu, i. split; [reflexivity | exact hcu].
   Qed.
 
   (* Establishing a compartment leaves only Ok caps in the registers *)
@@ -237,14 +249,19 @@ Section ThreadInvariantPreserved.
     OwnsOk owns -> owns = pre ++ o :: post -> MemOk m -> ThreadOk o t m ->
     exec g m t g1 m1 t1 out -> MemOk m1.
   Proof.
-    intros hown hn hmem (_ & hheld & _) hex ca d b hrd hb.
+    intros hown hn hmem (_ & hregs & _) hex.
     pose proof (this_In _ _ _ _ hn) as hin.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & _) & _).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & _) & _ & _ & _ & _ & hsys).
+    destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
+    { (* the thread had entered the system: memory is unchanged *)
+      destruct (hsys eq_refl) as (-> & _). exact hmem. }
+    pose proof (RegsOk_user owns _ _ hregs epc) as hheld.
+    intros ca d b hrd hb.
     destruct (hcap ca d hrd) as [hsame | (hreach & cu & i & hri & hs & hsc & hcov & l & hl1 & hl2)].
     - rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca d b hrd hb).
     - pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld d hreach)
-        as dOk.
-      pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld _ hri)
+        as [dOk dSys].
+      pose proof (proj1 (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld _ hri))
         as iOk.
       pose proof (hcov b hb) as hib.
       assert (hl2' : canBeStored (rights (infoOf d)) l = true) by (destruct d; exact hl2).
@@ -256,7 +273,7 @@ Section ThreadInvariantPreserved.
           - pose proof (okStoreLocal _ _ _ iOk hl1 b hib) as hSb.
             pose proof (proj2 hsh o hin) as hsh'. unfold ownB in hsh'. rewrite hSb in hsh'. discriminate.
           - congruence. }
-        constructor.
+        split; [| exact dSys]. constructor.
         * intros a ha. destruct (okAddrs _ _ _ dOk a ha) as [e | e]; [exfalso; eauto | right; exact e].
         * intros a ha e. discriminate e.
         * intros h a ha. exfalso. exact (notouch a ha (okStoreLocal _ _ _ dOk h a ha)).
@@ -264,7 +281,7 @@ Section ThreadInvariantPreserved.
         * assert (o' = o).
           { apply (same_owner pre o post o' b hown hn hin'); [|exact hst].
             unfold ownB. rewrite e. reflexivity. }
-          subst o'. exact dOk.
+          subst o'. exact (conj dOk dSys).
         * exfalso. pose proof (proj2 e o' hin') as e'. unfold ownB in e'. rewrite hst in e'. discriminate.
   Qed.
 
@@ -292,7 +309,7 @@ Section ThreadInvariantPreserved.
           destruct hown as [hown1 _]. destruct (hown1 o hin) as (_ & hpal & hdis).
           rewrite (hpal a b (same_cell ca a b ha hb)) in hpa.
           exact (hdis b hst hpa).
-        * destruct hok as (_ & hheldOk & _). exact (hheldOk d hheld).
+        * destruct hok as (_ & [hheldOk _] & _). exact (hheldOk d hheld).
     - assert (hsame : SameCapAddr m m' ca).
       { split.
         - apply htags. intros a ha. exact (existsb_false_In _ _ a ex ha).
@@ -355,9 +372,9 @@ Section ThreadInvariantPreserved.
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct (entryLocal _ layoutOk m _ comp e hre)
         as ((ca1 & hcov1 & hrd1) & (ca2 & hcov2 & hrd2)).
-      pose proof (MemOk_covered owns o m _ ca1 _ (capsizePos _ layoutOk) hin hmem href hcov1 hrd1)
+      pose proof (MemOk_covered owns o m _ ca1 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hcov1 hrd1)
         as hcode.
-      pose proof (MemOk_covered owns o m _ ca2 _ (capsizePos _ layoutOk) hin hmem href hcov2 hrd2)
+      pose proof (MemOk_covered owns o m _ ca2 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hcov2 hrd2)
         as hglob.
       destruct (CalleeStack_ok _ _ _ hsp hcs) as [hsp' hsub].
       split.
@@ -391,7 +408,7 @@ Section ThreadInvariantPreserved.
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct hstk as [hspeq _]. destruct hle as [hle _].
       assert (hspok : ValOk (stackOf o) v'.(regContext).(crossCompartmentSaves).(stackPtr)).
-      { rewrite hsp'. apply ValOk_inl. exact (InfoOk_le owns _ i i' hle (hsp _ hspeq)). }
+      { rewrite hsp'. apply ValOk_inl. exact (CapOk_le _ cu i cu' i' hle (hsp _ hspeq)). }
       destruct hf as (hsaved & hcode & hglob & hsub).
       split.
       - apply (Enter_ViewOk o v v' _ _ _ hin hent hcode hglob); [|exact hspok].
@@ -426,7 +443,7 @@ Section ThreadInvariantPreserved.
       destruct hview as (_ & hsv & _).
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct hstk as [hspeq _].
-      pose proof (hsp _ hspeq) as iOk.
+      pose proof (proj1 (hsp _ hspeq)) as iOk.
       assert (hctx : forall x,
                  In (inl x) (regList ctx.(faultRegs)) ->
                  CapOk (stackOf o) x).
@@ -499,17 +516,23 @@ Section ThreadInvariantPreserved.
       split.
       + exact (sys_MemOk pre o post m1 t1 m' hown hn hmem1 hok1 hso hstores).
       + assert (href : forall r, out = CompartmentCall r -> CapOk (stackOf o) r).
-        { intros r ->. destruct hok as (_ & hheld & _).
-          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _).
-          exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld r
-                   (hcall r eq_refl)). }
+        { intros r ->. destruct hok as (_ & hregs & _).
+          destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _ & hsysE).
+          destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
+          - (* the thread had entered the system: r comes from the
+               registers alone *)
+            destruct (hsysE eq_refl) as (_ & _ & _ & hcallE).
+            exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem (proj1 hregs) r
+                     (hcallE r eq_refl)).
+          - exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem
+                     (RegsOk_user owns _ _ hregs epc) r (hcall r eq_refl)). }
         destruct hok1 as (htsp & hheld1 & hframes1).
         destruct (sys_view_ok o hin _ m1 _ m' _ hmem1
-                    (proj1 (heldAllRegs_ok_iff _ _) hheld1) hframes1 out href hsys)
+                    (proj1 (RegsOk_iff _ _) hheld1) hframes1 out href hsys)
           as [hview' hframes'].
         split; [|split].
         * rewrite hsr. exact htsp.
-        * apply heldAllRegs_ok_iff. exact hview'.
+        * apply RegsOk_iff. exact hview'.
         * exact hframes'.
   Qed.
 

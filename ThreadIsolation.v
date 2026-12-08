@@ -154,20 +154,15 @@ Section ThreadIsolation.
   (* An instruction                                                    *)
   (* ---------------------------------------------------------------- *)
 
-  (* An instruction changes nothing in a region that lies outside the
-     thread's stack and belongs to some thread *)
-  Lemma exec_same_on o r g m t g1 m1 t1 out :
-    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
-    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
+  (* An instruction changes nothing in a region made of whole cells, no
+     address of which the thread can reach *)
+  Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
+    exec g m t g1 m1 t1 out -> Aligned r ->
+    (forall a p, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False) ->
     SameOn r m m1.
   Proof.
-    intros hin hmem (_ & hheld & _) hex hal hr.
+    intros hex hal noReach.
     destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
-    assert (noReach : forall a p, r a = true ->
-                                  ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False).
-    { intros a p ha hra. destruct (hr a ha) as [hns hnsh].
-      destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem hheld hra)
-        as [e | e]; [congruence | contradiction]. }
     split.
     - intros a ha. destruct (hdata a) as [e | e]; [exact e | exfalso; eauto].
     - intros ca (b & hb & hrb). destruct (readTag m1 ca) eqn:e1.
@@ -183,25 +178,47 @@ Section ThreadIsolation.
         rewrite (hal a b (same_cell ca a b ha hb)). exact hrb.
   Qed.
 
-  (* After an instruction the thread still holds only Ok caps, and its
-     trusted stack is as it was *)
+  (* An instruction changes nothing in a region that lies outside the
+     thread's stack and belongs to some thread *)
+  Lemma exec_same_on o r g m t g1 m1 t1 out :
+    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
+    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
+    SameOn r m m1.
+  Proof.
+    intros hin hmem (_ & hheld & _) hex hal hr.
+    apply (exec_same_on_unreachable r g m t g1 m1 t1 out hex hal).
+    intros a p ha hra. destruct (hr a ha) as [hns hnsh].
+    destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
+                (RegsOk_infoOk owns _ _ hheld) hra)
+      as [e | e]; [congruence | contradiction].
+  Qed.
+
+  (* After an instruction the thread's registers and program counter are
+     still Ok, and its trusted stack is as it was *)
   Lemma exec_ThreadOk o g m t g1 m1 t1 out :
     OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
     exec g m t g1 m1 t1 out -> ThreadOk owns o t1 m1.
   Proof.
     intros hown hin hmem hok hex.
     pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 out hin hmem hok hex) as hsame.
-    destruct hok as (htsp & hheld & hframes).
-    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _).
-    split; [|split].
-    - rewrite hsr. exact htsp.
-    - intros c [hc | hc].
-      + exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld c (hpc c hc)).
-      + exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld c (hregs c hc)).
-    - rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
-      unfold trustedStackRegion. rewrite htsp. apply hsame.
-      + destruct hown as [hown _]. apply (hown o hin).
-      + intros a ha. exact (trustedStack_not_stack o a hown hin ha).
+    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _ & _ & hsys).
+    destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
+    - (* the thread had entered the system: nothing changed *)
+      destruct (hsys eq_refl) as (-> & -> & _). exact hok.
+    - destruct hok as (htsp & hheld & hframes).
+      pose proof (RegsOk_user owns _ _ hheld epc) as hall.
+      split; [|split].
+      + rewrite hsr. exact htsp.
+      + split.
+        * intros c hc.
+          exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hregs c hc)).
+        * destruct (pcc (viewThread m1 t1)) as [c | b] eqn:e.
+          -- exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hpc c eq_refl)).
+          -- apply PcOk_ValOk. intros c e'. discriminate e'.
+      + rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
+        unfold trustedStackRegion. rewrite htsp. apply hsame.
+        * destruct hown as [hown _]. apply (hown o hin).
+        * intros a ha. exact (trustedStack_not_stack o a hown hin ha).
   Qed.
 
   (* ---------------------------------------------------------------- *)
@@ -212,10 +229,10 @@ Section ThreadIsolation.
     ThreadOk owns o t m -> StackCap (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
     SubsetB i.(addrs) (stackOf o).
   Proof.
-    intros (_ & hheld & _) [hsp hsl].
+    intros (_ & [hheld _] & _) [hsp hsl].
     assert (hok : CapOk owns (stackOf o) (Unsealed cu i)).
-    { apply hheld. right. unfold heldNonPccRegs, regList, savedList. rewrite hsp. left. reflexivity. }
-    exact (okStoreLocal _ _ _ hok hsl).
+    { apply hheld. unfold heldNonPccRegs, regList, savedList. rewrite hsp. left. reflexivity. }
+    exact (okStoreLocal _ _ _ (proj1 hok) hsl).
   Qed.
 
   Lemma sys_return_outside o t m trustedStackMem m' v' forced :
