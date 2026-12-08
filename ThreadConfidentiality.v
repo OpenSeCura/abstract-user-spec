@@ -31,6 +31,8 @@ Section ThreadConfidentiality.
   Hypothesis layoutOk : LayoutOk owns.
   (* What is assumed of every instruction (Machine.v) *)
   Hypothesis execValid : ExecValid.
+  (* What is assumed of every system transition (Machine.v) *)
+  Hypothesis sysValid : SysValid.
 
   (* The address a is shared: SharedAddr, as a bool *)
   Definition sharedBool (a : Addr) : bool :=
@@ -80,106 +82,6 @@ Section ThreadConfidentiality.
   Lemma own_visible o a : ownB o a = true -> visibleTo o a = true.
   Proof. intros h. unfold visibleTo. rewrite h. reflexivity. Qed.
 
-  Lemma SameOn_sym r m m' : SameOn r m m' -> SameOn r m' m.
-  Proof.
-    intros [hb ht]. split.
-    - intros a ha. symmetry. exact (hb a ha).
-    - intros ca hca. symmetry. exact (ht ca hca).
-  Qed.
-
-  Lemma SameOn_union r1 r2 m m' :
-    SameOn r1 m m' -> SameOn r2 m m' -> SameOn (fun a => r1 a || r2 a) m m'.
-  Proof.
-    intros [hb1 ht1] [hb2 ht2]. split.
-    - intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha]; [exact (hb1 a ha) | exact (hb2 a ha)].
-    - intros ca (b & hb & hrb). apply orb_true_iff in hrb. destruct hrb as [hrb | hrb].
-      + apply ht1. exists b. split; assumption.
-      + apply ht2. exists b. split; assumption.
-  Qed.
-
-  (* The memory that has ma's bytes at the addresses in R, and ma's tags
-     on the cells with an address in R, and is mb everywhere else *)
-  Definition mergeMem (R : Addr -> bool) (ma mb : Memory) : Memory :=
-    {| readByte := fun a => if R a then ma.(readByte) a else mb.(readByte) a;
-       readTag := fun ca => if existsb R (capAddrBytes ca)
-                            then ma.(readTag) ca else mb.(readTag) ca |}.
-
-  Lemma merge_SameOutside R ma mb : SameOutside mb (mergeMem R ma mb) R.
-  Proof.
-    split.
-    - intros a ha. cbn. rewrite ha. reflexivity.
-    - intros ca hca. cbn.
-      assert (e : existsb R (capAddrBytes ca) = false).
-      { destruct (existsb R (capAddrBytes ca)) eqn:e; [| reflexivity].
-        apply existsb_exists in e. destruct e as (b & hb & hrb).
-        rewrite (hca b hb) in hrb. discriminate. }
-      rewrite e. reflexivity.
-  Qed.
-
-  Lemma merge_SameOn r R m1 m1' n1 :
-    SameOn r m1 n1 -> SameOutside m1 m1' R -> SameOn r m1' (mergeMem R m1' n1).
-  Proof.
-    intros [hb ht] [hob hot]. split.
-    - intros a ha. cbn. destruct (R a) eqn:e; [reflexivity |].
-      rewrite <- (hob a e). exact (hb a ha).
-    - intros ca hca. cbn. destruct (existsb R (capAddrBytes ca)) eqn:e; [reflexivity |].
-      rewrite <- (hot ca (fun a ha => existsb_false_In _ _ a e ha)). exact (ht ca hca).
-  Qed.
-
-  Lemma merge_Zeroed R Z ma mb : SubsetB Z R -> Zeroed ma Z -> Zeroed (mergeMem R ma mb) Z.
-  Proof.
-    intros hsub hz a ha. destruct (hz a ha) as [h1 h2]. cbn.
-    assert (e : existsb R (capAddrBytes (toCapAddr a)) = true).
-    { apply existsb_exists. exists a. split; [apply capAddrBytes_spec; reflexivity | exact (hsub a ha)]. }
-    rewrite e, (hsub a ha). split; assumption.
-  Qed.
-
-  (* R is the region a system rule may write. Each address of R is in
-     the trusted stack ts, or in r (where m1 and n1 agree), or in a cell
-     the rule left untagged. *)
-  Lemma merge_stores r R ts v m1 m1' n1 :
-    SameOn r m1 n1 -> SameOutside m1 m1' R ->
-    SubsetB (region v.(regContext).(crossCompartmentSaves).(stackPtr)) r ->
-    (forall a, R a = true ->
-               ts a = true \/ r a = true \/ m1'.(readTag) (toCapAddr a) = false) ->
-    SysStores ts m1 v m1' -> SysStores ts n1 v (mergeMem R m1' n1).
-  Proof.
-    intros [hb ht] [hob hot] hsp hR hst ca d hrd.
-    destruct (existsb R (capAddrBytes ca)) eqn:e.
-    2:{ left. split.
-        - cbn. rewrite e. reflexivity.
-        - intros a ha. cbn. rewrite (existsb_false_In _ _ a e ha). reflexivity. }
-    destruct (existsb ts (capAddrBytes ca)) eqn:ets.
-    { right. left. apply existsb_exists in ets. destruct ets as (a & ha & hta).
-      exists a. split; assumption. }
-    assert (htagm : readTag (mergeMem R m1' n1) ca = readTag m1' ca).
-    { cbn. rewrite e. reflexivity. }
-    unfold readCap in hrd. rewrite htagm in hrd.
-    destruct (readTag m1' ca) eqn:et; [| discriminate]. injection hrd as hd.
-    (* every address of the cell in R is in r *)
-    assert (hRr : forall a, In a (capAddrBytes ca) -> R a = true -> r a = true).
-    { intros a ha hRa. destruct (hR a hRa) as [h | [h | h]].
-      - rewrite (existsb_false_In _ _ a ets ha) in h. discriminate.
-      - exact h.
-      - apply capAddrBytes_spec in ha. rewrite ha, et in h. discriminate. }
-    assert (hrdA : readCap m1' ca = Some (decode (readCapBytes m1' ca))).
-    { unfold readCap. rewrite et. reflexivity. }
-    destruct (hst ca _ hrdA) as [[hst1 hsb1] | [h | [hheld hcov]]].
-    - left. split.
-      + rewrite htagm, <- et, <- hst1. symmetry.
-        apply existsb_exists in e. destruct e as (b & hbin & hRb).
-        apply ht. exists b. split; [exact hbin | exact (hRr b hbin hRb)].
-      + intros a ha. cbn. destruct (R a) eqn:eR; [| reflexivity].
-        rewrite <- (hsb1 a ha). symmetry. exact (hb a (hRr a ha eR)).
-    - right. left. exact h.
-    - right. right. split; [| exact hcov].
-      assert (hbytes : readCapBytes (mergeMem R m1' n1) ca = readCapBytes m1' ca).
-      { unfold readCapBytes. apply map_ext_in. intros a ha. cbn.
-        destruct (R a) eqn:eR; [reflexivity |].
-        rewrite <- (hob a eR). symmetry. exact (hb a (hsp a (hcov a ha))). }
-      rewrite hbytes in hd. rewrite <- hd. exact hheld.
-  Qed.
-
   Lemma SameOutside_trans R m1 m2 m3 :
     SameOutside m1 m2 R -> SameOutside m2 m3 R -> SameOutside m1 m3 R.
   Proof.
@@ -225,7 +127,7 @@ Section ThreadConfidentiality.
   (* After an instruction, the trusted stack and the addresses in the
      stack pointer are still in r *)
   Lemma after_exec r g m t g1 m1 t1 out :
-    ContainsReachable r m t -> exec g m t g1 m1 t1 out ->
+    ContainsReachable r m t -> exec g m t = (g1, m1, t1, out) ->
     SubsetB (trustedStackRegion t1) r /\
       SubsetB (region (viewThread m1 t1).(regContext).(crossCompartmentSaves).(stackPtr)) r.
   Proof.
@@ -245,8 +147,8 @@ Section ThreadConfidentiality.
 
   Lemma exec_transfer r g mA mB t g1 m1 t1 out :
     ContainsReachable r mA t -> SameOn r mA mB ->
-    exec g mA t g1 m1 t1 out ->
-    exists n1, exec g mB t g1 n1 t1 out /\ SameOn r m1 n1.
+    exec g mA t = (g1, m1, t1, out) ->
+    exists n1, exec g mB t = (g1, n1, t1, out) /\ SameOn r m1 n1.
   Proof.
     intros (hun & _ & hts) hsame hex.
     destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & hread & _).
@@ -258,7 +160,7 @@ Section ThreadConfidentiality.
 
   (* An instruction changes memory only at addresses in r *)
   Lemma exec_writes r g m t g1 m1 t1 out :
-    ContainsReachable r m t -> exec g m t g1 m1 t1 out -> SameOutside m m1 r.
+    ContainsReachable r m t -> exec g m t = (g1, m1, t1, out) -> SameOutside m m1 r.
   Proof.
     intros (hun & _ & _) hex.
     destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
@@ -294,131 +196,16 @@ Section ThreadConfidentiality.
   Section Sys.
     Variable r : Addr -> bool.
     Variable ts : Addr -> bool.
-    (* m1 and n1: the two memories before the transition. m1': the memory
-       after the transition from m1. v and v': the view before and after. *)
-    Variables m1 n1 m1' : Memory.
+    (* m1 and m1': the memory before and after the transition. v and v':
+       the view before and after. *)
+    Variables m1 m1' : Memory.
     Variables v v' : ThreadView.
-    Hypothesis hsame : SameOn r m1 n1.
     Hypothesis hts : SubsetB ts r.
     Hypothesis hsp : SubsetB (region v.(regContext).(crossCompartmentSaves).(stackPtr)) r.
-    Hypothesis hst : SysStores ts m1 v m1'.
 
     Lemma stackCap_sub cu i :
       StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i -> SubsetB i.(addrs) r.
     Proof. intros [e _] a ha. apply hsp. rewrite e. exact ha. Qed.
-
-    Lemma canInstall_transfer m m2 cu i ctx :
-      SameOn r m m2 -> CanInstall m v cu i ctx -> CanInstall m2 v cu i ctx.
-    Proof.
-      intros hs (h1 & hstk & h3 & h4 & hrd).
-      split; [exact h1 | split; [exact hstk | split; [exact h3 | split; [exact h4 |]]]].
-      rewrite <- hrd. apply (contextReads _ layoutOk).
-      exact (SameOn_sub _ _ _ _ (stackCap_sub cu i hstk) hs).
-    Qed.
-
-    (* What is needed of the memory after the transition from n1, when
-       the rule may write the region R *)
-    Lemma merged R :
-      SameOutside m1 m1' R ->
-      (forall a, R a = true ->
-                 ts a = true \/ r a = true \/ m1'.(readTag) (toCapAddr a) = false) ->
-      SysStores ts n1 v (mergeMem R m1' n1) /\
-        SameOutside n1 (mergeMem R m1' n1) R /\
-        SameOn r m1' (mergeMem R m1' n1).
-    Proof.
-      intros hso hR. split; [| split].
-      - exact (merge_stores r R ts v m1 m1' n1 hsame hso hsp hR hst).
-      - apply merge_SameOutside.
-      - exact (merge_SameOn r R m1 m1' n1 hsame hso).
-    Qed.
-
-    Lemma ts_only a : ts a = true ->
-                      ts a = true \/ r a = true \/ m1'.(readTag) (toCapAddr a) = false.
-    Proof. intros h. left. exact h. Qed.
-
-    Lemma sysReturn_transfer forced :
-      SysReturn ts m1 v m1' v' forced ->
-      exists n1', SysStores ts n1 v n1' /\ SysReturn ts n1 v n1' v' forced /\ SameOn r m1' n1'.
-    Proof.
-      intros (f & rest & hfr & h1 & h2 & h3 & h4 & h5 & hz & hso).
-      destruct (merged _ hso) as (hstB & hsoB & hsB).
-      { intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
-        - left. exact ha.
-        - right. right. exact (proj2 (hz a ha)). }
-      eexists. split; [exact hstB |]. split; [| exact hsB].
-      exists f, rest. do 6 (split; [assumption |]). split; [| exact hsoB].
-      apply merge_Zeroed; [| exact hz]. intros a ha. rewrite ha. apply orb_true_r.
-    Qed.
-
-    Lemma sys_transfer out :
-      (forall cu i, out = CompartmentCall (Sealed (inr exportKey) cu i) -> SubsetB i.(addrs) r) ->
-      SysStep ts m1 v m1' v' out ->
-      exists n1', SysStep ts n1 v n1' v' out /\ SameOn r m1' n1'.
-    Proof.
-      intros hentry [_ hsys].
-      assert (hret : forall forced, SysReturn ts m1 v m1' v' forced ->
-                                    forall P : Memory -> Prop,
-                                      (forall n1', SysReturn ts n1 v n1' v' forced -> P n1') ->
-                                      exists n1', (SysStores ts n1 v n1' /\ P n1') /\ SameOn r m1' n1').
-      { intros forced h P hP. destruct (sysReturn_transfer forced h) as (n' & a1 & a2 & a3).
-        exists n'. split; [split; [exact a1 | exact (hP n' a2)] | exact a3]. }
-      destruct out as [| | | entryRef | | cause value]; cbn in hsys |- *; try contradiction.
-      - destruct hsys as [hcall | [(e & hfail) | hr]].
-        + destruct hcall as (rcu & ri & comp & e & heq & hre & hcs & hroom & hz & hso & hent & hts').
-          destruct (merged _ hso) as (hstB & hsoB & hsB).
-          { intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
-            - left. exact ha.
-            - right. left. exact (hsp a (stackExtendRegionSp_region _ _ ha)). }
-          eexists. split; [split; [exact hstB |] | exact hsB]. left.
-          exists rcu, ri, comp, e. split; [exact heq |]. split.
-          { rewrite <- hre. apply (entryReads _ layoutOk). subst entryRef. cbn.
-            exact (SameOn_sub _ _ _ _ (hentry rcu ri eq_refl) hsame). }
-          split; [exact hcs |]. split; [exact hroom |]. split.
-          { apply merge_Zeroed; [| exact hz].
-            destruct hcs as (cu & i & cu' & i' & [hspeq _] & hsp' & _ & _ & _ & hsub & _).
-            rewrite hsp', hspeq. cbn. intros a ha. rewrite (hsub a ha). apply orb_true_r. }
-          split; [exact hsoB |]. split; assumption.
-        + destruct hfail as (a1 & a2 & a3 & a4 & a5 & hso).
-          destruct (merged _ hso ts_only) as (hstB & hsoB & hsB).
-          eexists. split; [split; [exact hstB |] | exact hsB]. right. left. exists e.
-          do 5 (split; [assumption |]). exact hsoB.
-        + apply (hret true hr). intros n' h. right. right. exact h.
-      - destruct hsys as (f & rest & hfr & hsys). destruct (handling f) eqn:eh.
-        + destruct hsys as [hinst | [hno hr]].
-          * destruct hinst as (cu & i & ctx & hcan & h2 & h3 & h4 & hso).
-            destruct (merged _ hso ts_only) as (hstB & hsoB & hsB).
-            eexists. split; [split; [exact hstB |] | exact hsB].
-            exists f, rest. split; [exact hfr |]. rewrite eh. left.
-            exists cu, i, ctx. split; [exact (canInstall_transfer _ _ cu i ctx hsame hcan) |].
-            do 3 (split; [assumption |]). exact hsoB.
-          * apply (hret true hr). intros n' h. exists f, rest. split; [exact hfr |].
-            rewrite eh. right. split; [| exact h].
-            intros (cu & i & ctx & hcan). apply hno. exists cu, i, ctx.
-            exact (canInstall_transfer _ _ cu i ctx (SameOn_sym _ _ _ hsame) hcan).
-        + apply (hret false hsys). intros n' h. exists f, rest. split; [exact hfr |].
-          rewrite eh. exact h.
-      - destruct hsys as [hful | [hless | hunw]].
-        + destruct hful as (f & rest & h & cu & i & cu' & i' & ctx & a1 & a2 & a3 & hstk & hsp'
-                            & hequiv & a7 & hrd & a9 & a10 & a11 & a12 & hso).
-          destruct (merged _ hso) as (hstB & hsoB & hsB).
-          { intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
-            - left. exact ha.
-            - right. left. unfold stackExtendRegion in ha. apply andb_true_iff in ha.
-              exact (stackCap_sub cu i hstk a (proj1 ha)). }
-          eexists. split; [split; [exact hstB |] | exact hsB]. left.
-          exists f, rest, h, cu, i, cu', i', ctx. do 7 (split; [assumption |]). split.
-          { rewrite <- hrd. apply (contextReads _ layoutOk).
-            apply (SameOn_sub r); [| exact hsB].
-            intros a ha. exact (stackCap_sub cu i hstk a (addrsLe _ _ (proj1 hequiv) a ha)). }
-          do 4 (split; [assumption |]). exact hsoB.
-        + destruct hless as (f & rest & h & a1 & a2 & a3 & a4 & a5 & a6 & a7 & hso).
-          destruct (merged _ hso ts_only) as (hstB & hsoB & hsB).
-          eexists. split; [split; [exact hstB |] | exact hsB]. right. left.
-          exists f, rest, h. do 7 (split; [assumption |]). exact hsoB.
-        + destruct hunw as (f & rest & a1 & a2 & hr).
-          apply (hret true hr). intros n' h. right. right. exists f, rest.
-          split; [assumption | split; [assumption | exact h]].
-    Qed.
 
     (* A system transition changes memory only at addresses in r and in
        the stack given to the innermost call *)
@@ -438,7 +225,7 @@ Section ThreadConfidentiality.
         apply orb_true_iff in ha. destruct ha as [ha | ha].
         - rewrite (hts a ha). reflexivity.
         - rewrite ha. apply orb_true_r. }
-      destruct out as [| | | entryRef | | cause value]; cbn in hsys; try contradiction.
+      destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
       - destruct hsys as [hcall | [(e & hfail) | hr]].
         + destruct hcall as (rcu & ri & comp & e & _ & _ & _ & _ & _ & hso & _).
           apply (hw _ hso). intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
@@ -506,8 +293,9 @@ Section ThreadConfidentiality.
      - r is any set that contains the reachable state, so it may be
        bigger. With a bigger r more is assumed (agreement on more
        memory) and more is concluded.
-     - It says the same step is possible from mB, not that it is the
-       only one. Every result possible from mA is possible from mB. *)
+
+     A step has one result (exec and sys are functions), so the step
+     from mB is the only one. *)
   Theorem thread_confidentiality_reachable r t g mA mB g' mA' t' :
     ContainsReachable r mA t ->
     SameOn r mA mB ->
@@ -515,24 +303,18 @@ Section ThreadConfidentiality.
     exists mB', ThreadStep g mB t g' mB' t' /\ SameOn r mA' mB'.
   Proof.
     intros hreach hsame hstep.
-    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out g' m' t' hex hsr hsys].
-    - destruct (exec_transfer r g mA mB t g' m' t' out hreach hsame hex) as (n1 & hexB & hs1).
-      exists n1. split; [| exact hs1]. exact (StepUser g mB t g' n1 t' out hexB huser).
-    - destruct (exec_transfer r g mA mB t g1 m1 t1 out hreach hsame hex) as (n1 & hexB & hs1).
-      destruct (after_exec r g mA t g1 m1 t1 out hreach hex) as (hts1 & hsp1).
-      pose proof (viewLocal _ layoutOk t1 _ _ (SameOn_sub _ _ _ _ hts1 hs1)) as hv1.
-      destruct (sys_transfer r _ m1 n1 m' (viewThread m1 t1) (viewThread m' t')
-                  hs1 hsp1 (proj1 hsys) out) as (n' & hsysB & hsn');
-        [| exact hsys |].
+    destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
+    2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
+    - destruct (exec_transfer r g mA mB t g' m' t' _ hreach hsame hex) as (n1 & hexB & hs1).
+      exists n1. split; [| exact hs1]. exact (StepUser g mB t g' n1 t' _ hexB).
+    - destruct (exec_transfer r g mA mB t g1 m1 t1 _ hreach hsame hex) as (n1 & hexB & hs1).
+      destruct (after_exec r g mA t g1 m1 t1 _ hreach hex) as (hts1 & hsp1).
+      destruct (hsysread r n1 hts1 hsp1) as (n' & hsysB & hsn'); [| exact hs1 |].
       { intros cu i ->.
         destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _).
         exact (proj1 (proj2 hreach) cu i (hcall _ eq_refl)). }
-      assert (hts' : SubsetB (trustedStackRegion t') r).
-      { intros a ha. apply hts1. unfold trustedStackRegion in *. rewrite hsr in ha. exact ha. }
-      pose proof (viewLocal _ layoutOk t' _ _ (SameOn_sub _ _ _ _ hts' hsn')) as hvn'.
       exists n'. split; [| exact hsn'].
-      apply (StepSystem g mB t g1 n1 t1 out g' n' t' hexB hsr).
-      rewrite hv1, hvn'. exact hsysB.
+      exact (StepSystem g mB t g1 n1 t1 out g' n' t' hexB hsysB).
   Qed.
 
   (* What it is. Take a thread t, with entry o in owns, in a memory m
@@ -573,13 +355,14 @@ Section ThreadConfidentiality.
     assert (hw : forall m2, SameOutside m m2 r ->
                             SameOutside m m2 (fun a => r a || topFrameStack (viewThread m t) a)).
     { intros m2 h. apply (SameOutside_weaken _ _ _ _ h). intros a ha. rewrite ha. reflexivity. }
-    destruct hstep as [g' m' t' out hex huser | g1 m1 t1 out g' m' t' hex hsr hsys].
-    - exact (hw _ (exec_writes r g m t g' m' t' out hreach hex)).
+    destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
+    2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
+    - exact (hw _ (exec_writes r g m t g' m' t' _ hreach hex)).
     - apply SameOutside_trans with (m2 := m1).
-      { exact (hw _ (exec_writes r g m t g1 m1 t1 out hreach hex)). }
-      destruct (after_exec r g m t g1 m1 t1 out hreach hex) as (hts1 & hsp1).
+      { exact (hw _ (exec_writes r g m t g1 m1 t1 _ hreach hex)). }
+      destruct (after_exec r g m t g1 m1 t1 _ hreach hex) as (hts1 & hsp1).
       assert (hfr : (viewThread m1 t1).(trustedStack) = (viewThread m t).(trustedStack)).
-      { pose proof (exec_same_on owns layoutOk execValid o (trustedStackOf o) g m t g1 m1 t1 out
+      { pose proof (exec_same_on owns layoutOk execValid o (trustedStackOf o) g m t g1 m1 t1 _
                       hin hmem hok hex) as hs0.
         destruct (execValid _ _ _ _ _ _ _ hex) as (hsr1 & _).
         apply (tsLocal _ layoutOk t t1 m m1 hsr1).
@@ -629,10 +412,9 @@ Section ThreadConfidentiality.
      - It is about one step. To repeat it, the invariant must hold after
        the step (thread_invariant_preserved), and mA' and mB' agree on
        the visible addresses, which is the conclusion here.
-     - It says the same step is possible from mB, not that it is the
-       only one: a step may have more than one result (for example a
-       compartment call may fail). Every result possible from mA is
-       possible from mB. *)
+
+     A step has one result (exec and sys are functions), so the step
+     from mB is the only one. *)
   Theorem thread_confidentiality o t g mA mB g' mA' t' :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
     SameOn (visibleTo o) mA mB ->

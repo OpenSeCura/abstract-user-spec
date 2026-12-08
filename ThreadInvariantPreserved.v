@@ -17,10 +17,14 @@ Section ThreadInvariantPreserved.
      - layoutOk: the assumptions about the parameters (LayoutOk in
        ThreadInvariant.v).
      - execValid: the assumption about instructions (ExecValid in
+       Machine.v).
+     - sysValid: the assumption about system transitions (SysValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
+  (* What is assumed of every system transition (Machine.v) *)
+  Hypothesis sysValid : SysValid.
 
   Local Abbreviation CapOk := (CapOk owns).
   Local Abbreviation ValOk := (ValOk owns).
@@ -247,7 +251,7 @@ Section ThreadInvariantPreserved.
   (* An instruction keeps memory Ok *)
   Lemma exec_MemOk pre o post g m t g1 m1 t1 out :
     OwnsOk owns -> owns = pre ++ o :: post -> MemOk m -> ThreadOk o t m ->
-    exec g m t g1 m1 t1 out -> MemOk m1.
+    exec g m t = (g1, m1, t1, out) -> MemOk m1.
   Proof.
     intros hown hn hmem (_ & hregs & _) hex.
     pose proof (this_In _ _ _ _ hn) as hin.
@@ -476,7 +480,7 @@ Section ThreadInvariantPreserved.
       SysStep trustedStackMem m v m' v' out -> Good.
     Proof.
       intros href [_ hsys].
-      destruct out as [| | | entryRef | | cause value]; cbn in hsys; try contradiction.
+      destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
       - destruct hsys as [hcall | [(e & hfail) | hret]].
         + exact (sysCall_ok entryRef (href _ eq_refl) hcall).
         + exact (sysCallFail_ok e hfail).
@@ -504,13 +508,14 @@ Section ThreadInvariantPreserved.
   Proof.
     intros hown hmem hn hok hstep.
     pose proof (this_In _ _ _ _ hn) as hin.
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
+    destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
+    2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
     2: pose proof (proj1 hsys) as hstores.
     - split.
-      + exact (exec_MemOk pre o post g m t g' m' t' out hown hn hmem hok hex).
-      + exact (exec_ThreadOk owns layoutOk execValid o g m t g' m' t' out hown hin hmem hok hex).
-    - pose proof (exec_MemOk pre o post g m t g1 m1 t1 out hown hn hmem hok hex) as hmem1.
-      pose proof (exec_ThreadOk owns layoutOk execValid o g m t g1 m1 t1 out hown hin hmem hok hex)
+      + exact (exec_MemOk pre o post g m t g' m' t' _ hown hn hmem hok hex).
+      + exact (exec_ThreadOk owns layoutOk execValid o g m t g' m' t' _ hown hin hmem hok hex).
+    - pose proof (exec_MemOk pre o post g m t g1 m1 t1 _ hown hn hmem hok hex) as hmem1.
+      pose proof (exec_ThreadOk owns layoutOk execValid o g m t g1 m1 t1 _ hown hin hmem hok hex)
         as hok1.
       pose proof (sys_same_outside owns o t1 m1 m' _ out hok1 hsys) as hso.
       split.
@@ -583,7 +588,7 @@ Section ThreadInvariantPreserved.
       assert (hother : forall ok tk, In ok (opre ++ opost) ->
                                      ThreadOk ok tk s.(mem) -> ThreadOk ok tk s'.(mem)).
       { intros ok tk hk (htsp & hheld & hframes).
-        pose proof (thread_step_same_on owns layoutOk execValid opre o opost ok _ _ t _ _ t'
+        pose proof (thread_step_same_on owns layoutOk execValid sysValid opre o opost ok _ _ t _ _ t'
                       hown hmem hsplit hok hk hstep) as hsame.
         pose proof (viewLocal _ layoutOk tk _ _ (SameOn_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].

@@ -479,25 +479,6 @@ Section ThreadInvariant.
           forall x, In (inl x) (regList ctx.(faultRegs)) ->
                     exists ca, coversCapAddr i ca /\ readCap m ca = Some x;
 
-        (* What it is. readEntry, given reference r, reads only memory at
-           addresses in r: if two memories m and m' agree on the
-           addresses in r, readEntry returns the same in both.
-           readFaultContext, given a cap with CapInfo i, reads only
-           memory at addresses in i, in the same sense.
-
-           What it is for. thread_confidentiality (in
-           ThreadConfidentiality.v) says a thread's step does not depend
-           on memory the thread cannot reach. A system transition reads
-           memory with these two readers. The reference r and the cap
-           with CapInfo i are caps of the thread, so all their addresses
-           are in the thread's stack or are shared. With these
-           assumptions the readers return the same whatever other
-           threads' memory and spill memory hold. *)
-        entryReads : forall m m' r,
-          SameOn (infoOf r).(addrs) m m' -> readEntry m' r = readEntry m r;
-        contextReads : forall m m' cu i,
-          SameOn i.(addrs) m m' -> readFaultContext m' cu i = readFaultContext m cu i;
-
         (* The last two assumptions, tsLocal and viewLocal, are both about
            viewThread, the function that reads a thread's view (program
            counter, registers, frames) out of a thread record and a

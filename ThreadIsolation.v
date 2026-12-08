@@ -19,10 +19,14 @@ Section ThreadIsolation.
      - layoutOk: the assumptions about the parameters (LayoutOk in
        ThreadInvariant.v).
      - execValid: the assumption about instructions (ExecValid in
+       Machine.v).
+     - sysValid: the assumption about system transitions (SysValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
+  (* What is assumed of every system transition (Machine.v) *)
+  Hypothesis sysValid : SysValid.
 
   (* ---------------------------------------------------------------- *)
   (* Lists                                                             *)
@@ -157,7 +161,7 @@ Section ThreadIsolation.
   (* An instruction changes nothing in a region made of whole cells, no
      address of which the thread can reach *)
   Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
-    exec g m t g1 m1 t1 out -> Aligned r ->
+    exec g m t = (g1, m1, t1, out) -> Aligned r ->
     (forall a p, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False) ->
     SameOn r m m1.
   Proof.
@@ -181,12 +185,12 @@ Section ThreadIsolation.
   (* An instruction changes nothing in a region that lies outside the
      thread's stack and belongs to some thread *)
   Lemma exec_same_on o r g m t g1 m1 t1 out :
-    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
+    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t = (g1, m1, t1, out) ->
     Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
     SameOn r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
-    apply (exec_same_on_unreachable r g m t g1 m1 t1 out hex hal).
+    apply (exec_same_on_unreachable r g m t g1 m1 t1 _ hex hal).
     intros a p ha hra. destruct (hr a ha) as [hns hnsh].
     destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
                 (RegsOk_infoOk owns _ _ hheld) hra)
@@ -197,10 +201,10 @@ Section ThreadIsolation.
      still Ok, and its trusted stack is as it was *)
   Lemma exec_ThreadOk o g m t g1 m1 t1 out :
     OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
-    exec g m t g1 m1 t1 out -> ThreadOk owns o t1 m1.
+    exec g m t = (g1, m1, t1, out) -> ThreadOk owns o t1 m1.
   Proof.
     intros hown hin hmem hok hex.
-    pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 out hin hmem hok hex) as hsame.
+    pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 _ hin hmem hok hex) as hsame.
     destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _ & _ & hsys).
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: nothing changed *)
@@ -277,7 +281,7 @@ Section ThreadIsolation.
   Proof.
     intros hok hsys. rewrite (trustedStackRegion_owns o t m hok) in hsys.
     destruct hsys as [_ hsys].
-    destruct out as [| | | entryRef | | cause value]; cbn in hsys; try contradiction.
+    destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
     - destruct hsys as [hcall | [(e & hfail) | hret]].
       + destruct hcall as (rcu & ri & comp & e & _ & _ & hcs & _ & _ & hso & _).
         destruct hcs as (cu & i & cu' & i' & hstk & _).
@@ -321,11 +325,12 @@ Section ThreadIsolation.
     pose proof (others_In _ _ _ _ _ hsplit hk) as hink.
     assert (hother : forall a, ownB ok a = true -> stackOf o a = false /\ ~ SharedAddr owns a).
     { intros a ha. exact (other_not_stack pre o post ok a hown hsplit hk ha). }
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
-    - exact (exec_same_on o _ g m t g' m' t' out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+    destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
+    2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
+    - exact (exec_same_on o _ g m t g' m' t' _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
     - apply SameOn_trans with (m2 := m1).
-      + exact (exec_same_on o _ g m t g1 m1 t1 out hin hmem hok hex (Aligned_ownB ok hown hink) hother).
-      + pose proof (exec_ThreadOk o g m t g1 m1 t1 out hown hin hmem hok hex) as hok1.
+      + exact (exec_same_on o _ g m t g1 m1 t1 _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+      + pose proof (exec_ThreadOk o g m t g1 m1 t1 _ hown hin hmem hok hex) as hok1.
         apply (SameOutside_SameOn (ownB o)).
         * exact (sys_same_outside o t1 m1 m' _ out hok1 hsys).
         * exact (Aligned_ownB ok hown hink).

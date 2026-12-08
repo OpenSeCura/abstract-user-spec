@@ -235,14 +235,22 @@ Section Machine.
       faultRegs : RegContext
     }.
 
-  (* What an instruction did *)
-  Inductive Outcome :=
+  (* What an instruction did, when it did not enter the system *)
+  Inductive UserOutcome :=
   | Normal
   | LibraryCall
-  | LibraryReturn
+  | LibraryReturn.
+
+  (* What an instruction did, when it entered the system. The system
+     transition (sys below) is given this. *)
+  Inductive SysOutcome :=
   | CompartmentCall (entryRef : Cap)  (* the exportKey-sealed reference supplied *)
   | CompartmentReturn
   | Fault (cause : Bytes) (value : Bytes).
+
+  (* What an instruction did: inl if it did not enter the system, inr
+     if it did *)
+  Definition Outcome := (UserOutcome + SysOutcome)%type.
 
   (* The readers, and the instruction semantics. None fixes a layout or
      an instruction set. *)
@@ -258,13 +266,29 @@ Section Machine.
          the later rules). *)
       readFaultContext : Memory -> Addr -> CapInfo -> option FaultContext;
 
-      (* One instruction: new global registers, new memory, new thread,
-         outcome. Every instruction a
-         thread executes is one of these. The system's own code is not
-         modelled as instructions: what it does is given by the system
-         transitions (SysStep), each as one atomic step. *)
+      (* One instruction: from the global registers, the memory and the
+         thread, it gives the new global registers, new memory, new
+         thread, and the outcome. It is a function, so an instruction
+         has one result.
+
+         Every instruction a thread executes is one of these. The
+         system's own code is not modelled as instructions: what it does
+         is given by sys below, as one atomic step. *)
       exec : Bytes -> Memory -> Thread ->
-             Bytes -> Memory -> Thread -> Outcome -> Prop
+             Bytes * Memory * Thread * Outcome;
+
+      (* One system transition: from the global registers, the memory
+         and the thread as the instruction left them, and the
+         instruction's outcome, it gives the new global registers, new
+         memory and new thread. It is a function, so a system transition
+         has one result: for example, whether a compartment call
+         succeeds, fails or unwinds the caller is decided by what sys is
+         given. None means the thread cannot continue.
+
+         The spec does not say what sys is. SysValid below says what
+         every sys must satisfy. *)
+      sys : Bytes -> Memory -> Thread -> SysOutcome ->
+            option (Bytes * Memory * Thread)
     }.
   Context {layout : Layout}.
 
@@ -692,7 +716,7 @@ Section Machine.
 
     (* A system transition: what it stores obeys SysStores, and it is the
        transition for the instruction's outcome *)
-    Definition SysStep (o : Outcome) : Prop :=
+    Definition SysStep (o : SysOutcome) : Prop :=
       SysStores /\
       match o with
       | CompartmentCall entryRef =>
@@ -704,7 +728,6 @@ Section Machine.
             SysReturn true
       | CompartmentReturn => SysCompartmentReturn
       | Fault cause value => SysFault cause value
-      | Normal | LibraryCall | LibraryReturn => False
       end.
   End SysTransitions.
 
@@ -720,24 +743,16 @@ Section Machine.
   Definition trustedStackRegion (t : Thread) : Addr -> bool :=
     fun a => region (viewVal t.(trustedStackCapReg)) a && negb (spillMem a).
 
-  Definition entersSystem (o : Outcome) : bool :=
-    match o with
-    | Normal | LibraryCall | LibraryReturn => false
-    | CompartmentCall _ | CompartmentReturn | Fault _ _ => true
-    end.
-
   (* One step of one thread: an instruction, followed by the system
      transition if the instruction entered the system *)
   Inductive ThreadStep (g : Bytes) (m : Memory) (t : Thread)
     : Bytes -> Memory -> Thread -> Prop :=
   | StepUser g' m' t' o
-      (execPf : exec g m t g' m' t' o)
-      (userPf : entersSystem o = false)
+      (execPf : exec g m t = (g', m', t', inl o))
     : ThreadStep g m t g' m' t'
   | StepSystem g1 m1 t1 o g' m' t'
-      (execPf : exec g m t g1 m1 t1 o)
-      (trustedStackPf : t'.(trustedStackCapReg) = t1.(trustedStackCapReg))
-      (sysPf : SysStep (trustedStackRegion t1) m1 (viewThread m1 t1) m' (viewThread m' t') o)
+      (execPf : exec g m t = (g1, m1, t1, inr o))
+      (sysPf : sys g1 m1 t1 o = Some (g', m', t'))
     : ThreadStep g m t g' m' t'.
 
   (* One thread steps. Any thread may step at any time. *)
@@ -809,9 +824,9 @@ Section Machine.
        addresses r that has every address reachable from the caps held
        before (ReachableAddr, with any permission). Take another memory
        m2 that agrees with m on r, and in which the thread's view is the
-       same. Then the same instruction can execute in m2, with the same
-       new global registers, new thread and outcome, and a new memory
-       m2' that agrees on r with m';
+       same. Then the instruction in m2 gives the same new global
+       registers, new thread and outcome, and a new memory m2' that
+       agrees on r with m';
      - if the program counter before the instruction is at an address in
        the system's code (pcInSysCode), the thread has entered the
        system, and the instruction does nothing but hand over to it:
@@ -825,7 +840,7 @@ Section Machine.
      counter. *)
   Definition ExecValid : Prop :=
     forall g m t g' m' t' o,
-      exec g m t g' m' t' o ->
+      exec g m t = (g', m', t', o) ->
       t'.(trustedStackCapReg) = t.(trustedStackCapReg) /\
         t'.(sysRegs) = t.(sysRegs) /\
         ValidMemUpdate m (heldAllRegs (viewThread m t)) m' /\
@@ -833,15 +848,45 @@ Section Machine.
                    ReachableCap m (heldAllRegs (viewThread m t)) c) /\
         (forall c, (viewThread m' t').(pcc) = inl c ->
                    ReachableExec m (heldAllRegs (viewThread m t)) c) /\
-        (forall r, o = CompartmentCall r ->
+        (forall r, o = inr (CompartmentCall r) ->
                    ReachableCap m (heldAllRegs (viewThread m t)) r) /\
         (forall (r : Addr -> bool) m2,
             (forall a p, ReachableAddr m (heldAllRegs (viewThread m t)) a p -> r a = true) ->
             SameOn r m m2 ->
             viewThread m2 t = viewThread m t ->
-            exists m2', exec g m2 t g' m2' t' o /\ SameOn r m' m2') /\
+            exists m2', exec g m2 t = (g', m2', t', o) /\ SameOn r m' m2') /\
         (pcInSysCode (viewThread m t).(pcc) = true ->
-         m' = m /\ t' = t /\ entersSystem o = true /\
-           forall r, o = CompartmentCall r ->
+         m' = m /\ t' = t /\ (exists so, o = inr so) /\
+           forall r, o = inr (CompartmentCall r) ->
                      ReachableCap m (heldNonPccRegs (viewThread m t)) r).
+
+  (* ---------------------------------------------------------------- *)
+  (* What any system transition must satisfy                          *)
+  (* ---------------------------------------------------------------- *)
+
+  (* For every system transition (every result of sys):
+     - the trusted-stack register is unchanged;
+     - the result is one that the rules allow (SysStep) for the
+       instruction's outcome. Where the rules allow several results (a
+       compartment call may succeed, fail or unwind the caller), sys
+       gives one of them;
+     - the system reads only: the thread's trusted stack, memory at the
+       addresses in the stack pointer, and on a compartment call the
+       export table at the addresses in the reference supplied. Take
+       any set of addresses r that has all of these. Take another
+       memory m2 that agrees with m on r. Then the system transition in
+       m2 gives the same new global registers and new thread, and a new
+       memory m2' that agrees on r with m'. *)
+  Definition SysValid : Prop :=
+    forall g m t o g' m' t',
+      sys g m t o = Some (g', m', t') ->
+      t'.(trustedStackCapReg) = t.(trustedStackCapReg) /\
+        SysStep (trustedStackRegion t) m (viewThread m t) m' (viewThread m' t') o /\
+        (forall (r : Addr -> bool) m2,
+            SubsetB (trustedStackRegion t) r ->
+            SubsetB (region (viewThread m t).(regContext).(crossCompartmentSaves).(stackPtr)) r ->
+            (forall cu i, o = CompartmentCall (Sealed (inr exportKey) cu i) ->
+                          SubsetB i.(addrs) r) ->
+            SameOn r m m2 ->
+            exists m2', sys g m2 t o = Some (g', m2', t') /\ SameOn r m' m2').
 End Machine.

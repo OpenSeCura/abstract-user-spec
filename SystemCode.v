@@ -21,13 +21,15 @@ Section SystemCode.
   Hypothesis layoutOk : LayoutOk owns.
   (* What is assumed of every instruction (Machine.v) *)
   Hypothesis execValid : ExecValid.
+  (* What is assumed of every system transition (Machine.v) *)
+  Hypothesis sysValid : SysValid.
 
   Lemma SameOn_refl r m : SameOn r m m.
   Proof. split; reflexivity. Qed.
 
   (* An instruction does not change the system's code *)
   Lemma exec_sysCode o g m t g1 m1 t1 out :
-    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t g1 m1 t1 out ->
+    In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t = (g1, m1, t1, out) ->
     SameOn sysCode m m1.
   Proof.
     intros hin hmem (_ & hregs & _) hex.
@@ -38,7 +40,7 @@ Section SystemCode.
       destruct (hsys epc) as (-> & _). apply SameOn_refl.
     - (* otherwise every cap the thread can reach satisfies condition 4,
          so no unsealed one has an address in the system's code *)
-      apply (exec_same_on_unreachable execValid sysCode g m t g1 m1 t1 out hex
+      apply (exec_same_on_unreachable execValid sysCode g m t g1 m1 t1 _ hex
                (sysCodeWhole _ layoutOk)).
       intros a p ha (cu & i & hr & _ & hia).
       pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem
@@ -53,13 +55,14 @@ Section SystemCode.
     SameOn sysCode m m'.
   Proof.
     intros hown hin hmem hok hstep.
-    destruct hstep as [g' m' t' out hex _ | g1 m1 t1 out g' m' t' hex hsr hsys].
-    - exact (exec_sysCode o g m t g' m' t' out hin hmem hok hex).
+    destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
+    2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
+    - exact (exec_sysCode o g m t g' m' t' _ hin hmem hok hex).
     - apply (SameOn_trans sysCode m m1 m').
-      + exact (exec_sysCode o g m t g1 m1 t1 out hin hmem hok hex).
+      + exact (exec_sysCode o g m t g1 m1 t1 _ hin hmem hok hex).
       + (* the system transition changes only the thread's own memory,
            and the system's code is shared *)
-        pose proof (exec_ThreadOk owns layoutOk execValid o g m t g1 m1 t1 out hown hin hmem hok hex)
+        pose proof (exec_ThreadOk owns layoutOk execValid o g m t g1 m1 t1 _ hown hin hmem hok hex)
           as hok1.
         apply (SameOutside_SameOn (ownB o) sysCode m1 m'
                  (sys_same_outside owns o t1 m1 m' _ out hok1 hsys) (sysCodeWhole _ layoutOk)).
@@ -108,7 +111,7 @@ Section SystemCode.
                   SameOn (visibleExceptSysCode o) mA' mB'.
   Proof.
     intros hown hin hmem hok hpc.
-    apply (thread_confidentiality_reachable owns layoutOk execValid).
+    apply (thread_confidentiality_reachable owns layoutOk execValid sysValid).
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
