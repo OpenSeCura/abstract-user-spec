@@ -288,7 +288,20 @@ Section Machine.
          The spec does not say what sys is. SysValid below says what
          every sys must satisfy. *)
       sys : Bytes -> Memory -> Thread -> SysOutcome ->
-            option (Bytes * Memory * Thread)
+            option (Bytes * Memory * Thread);
+
+      (* What happens outside the threads: a device changing its
+         registers, an interrupt, time passing. The spec does not say
+         what an event is. *)
+      Event : Type;
+
+      (* One external event: from the event, the global registers and
+         the memory, it gives the new global registers and the new
+         memory. It is a function, so an event has one result.
+
+         The spec does not say what ext is. ExtValid below says what
+         every ext must satisfy. *)
+      ext : Event -> Bytes -> Memory -> Bytes * Memory
     }.
   Context {layout : Layout}.
 
@@ -777,29 +790,16 @@ Section Machine.
         ThreadStep s.(globalRegs) s.(mem) t s'.(globalRegs) s'.(mem) t' /\
         s'.(threads) = pre ++ t' :: post.
 
-  (* An external event: a device changes its registers, or a context
-     switch saves registers in spill memory. No thread executes.
-     - The threads and globalRegs are the same.
-     - Every byte at an address outside deviceMem and outside spillMem is
-       the same. So only device memory and spill memory change.
-     - Every cell is one of:
-       - completely unchanged (its bytes and its tag);
-       - it has an address in deviceMem and is untagged afterwards;
-       - it has an address in spillMem. Then nothing is said of its tag
-         or of its bytes in spillMem: it may hold any cap afterwards.
-     So a cell the device changes never holds a cap after that step. A
-     device cell the event does not change keeps what it had, including a
-     cap a thread stored there. *)
+  (* An external event: a device changes its registers, an interrupt,
+     time passing, or a context switch saves registers in spill memory.
+     No thread executes.
+     - The threads are the same.
+     - For some event e, ext gives the new globalRegs and the new
+       memory.
+     ExtValid below says what ext may change and what it may read. *)
   Definition StepExternal (s s' : State) : Prop :=
     s'.(threads) = s.(threads) /\
-      s'.(globalRegs) = s.(globalRegs) /\
-      (forall a, deviceMem a = false -> spillMem a = false ->
-                 s'.(mem).(readByte) a = s.(mem).(readByte) a) /\
-      forall ca,
-        SameCapAddr s.(mem) s'.(mem) ca \/
-          ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
-             s'.(mem).(readTag) ca = false) \/
-          (exists a, In a (capAddrBytes ca) /\ spillMem a = true).
+      exists e, ext e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem)).
 
   Definition Step (s s' : State) : Prop :=
     StepThread s s' \/ StepExternal s s'.
@@ -934,4 +934,45 @@ Section Machine.
                           SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) ->
             SameBytesTags rb rt m m2 ->
             exists m2', sys g m2 t o = Some (g', m2', t') /\ SameBytesTags rb rt m' m2').
+
+  (* ---------------------------------------------------------------- *)
+  (* What any external event must satisfy                             *)
+  (* ---------------------------------------------------------------- *)
+
+  (* For every external event (every ext), with m' the memory it gives:
+     - every byte at an address outside deviceMem and outside spillMem
+       is the same. So an event changes only device memory and spill
+       memory;
+     - every cell is one of:
+       - completely unchanged (its bytes and its tag);
+       - it has an address in deviceMem and is untagged afterwards;
+       - it has an address in spillMem. Then nothing is said of its tag
+         or of its bytes in spillMem: it may hold any cap afterwards.
+       So a cell the event changes does not hold a cap right after
+       it. A device cell the event does not change keeps what it had,
+       including a cap a thread stored there;
+     - what it does to the global registers and to device memory
+       depends only on the global registers and device memory. Take
+       another memory m2 that agrees with m on the addresses in
+       deviceMem. Then the event in m2 gives the same new global
+       registers, and a memory m2' that agrees with m' on the addresses
+       in deviceMem.
+       Spill memory is left out, before and after. It holds the saved
+       registers of threads that are not running, which are private:
+       the result must not depend on it, and what is written there
+       may differ between the two memories. No thread can read it. *)
+  Definition ExtValid : Prop :=
+    forall e g m g' m',
+      ext e g m = (g', m') ->
+      (forall a, deviceMem a = false -> spillMem a = false ->
+                 m'.(readByte) a = m.(readByte) a) /\
+        (forall ca,
+            SameCapAddr m m' ca \/
+              ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
+                 m'.(readTag) ca = false) \/
+              (exists a, In a (capAddrBytes ca) /\ spillMem a = true)) /\
+        (forall m2,
+            SameBytesTags deviceMem deviceMem m m2 ->
+            exists m2', ext e g m2 = (g', m2') /\
+                          SameBytesTags deviceMem deviceMem m' m2').
 End Machine.

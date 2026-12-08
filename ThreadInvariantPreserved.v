@@ -19,12 +19,16 @@ Section ThreadInvariantPreserved.
      - execValid: the assumption about instructions (ExecValid in
        Machine.v).
      - sysValid: the assumption about system transitions (SysValid in
+       Machine.v).
+     - extValid: the assumption about external events (ExtValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
+  (* What is assumed of every external event (Machine.v) *)
+  Hypothesis extValid : ExtValid.
 
   Local Abbreviation CapOk := (CapOk owns).
   Local Abbreviation ValOk := (ValOk owns).
@@ -606,7 +610,7 @@ Section ThreadInvariantPreserved.
       + apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
         apply in_or_app. right. exact hk.
     - (* an external event *)
-      pose proof hext as (hthr & _ & _ & hcells).
+      pose proof (external_changes extValid _ _ hext) as (hthr & _ & hcells).
       split; [exact hown | split].
       + (* a cap readable now was readable before, at the same cell *)
         intros ca c b hrd hb.
@@ -621,7 +625,7 @@ Section ThreadInvariantPreserved.
           -- intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsa hin hst).
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
-        pose proof (external_same_on owns layoutOk s s' ok hown hk hext) as hsame.
+        pose proof (external_same_on owns layoutOk extValid s s' ok hown hk hext) as hsame.
         pose proof (viewLocal _ layoutOk tk _ _ (SameBytesTags_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
         * rewrite hv. exact hheld.

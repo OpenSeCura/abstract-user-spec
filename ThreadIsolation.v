@@ -21,12 +21,16 @@ Section ThreadIsolation.
      - execValid: the assumption about instructions (ExecValid in
        Machine.v).
      - sysValid: the assumption about system transitions (SysValid in
+       Machine.v).
+     - extValid: the assumption about external events (ExtValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
+  (* What is assumed of every external event (Machine.v) *)
+  Hypothesis extValid : ExtValid.
 
   (* ---------------------------------------------------------------- *)
   (* Lists                                                             *)
@@ -343,11 +347,29 @@ Section ThreadIsolation.
           destruct (hdis pre o post hsplit ok hk a e ha).
   Qed.
 
+  (* What an external step changes: only device memory and spill
+     memory, and a cell the device changes is untagged afterwards *)
+  Lemma external_changes s s' :
+    StepExternal s s' ->
+    s'.(threads) = s.(threads) /\
+      (forall a, deviceMem a = false -> spillMem a = false ->
+                 s'.(mem).(readByte) a = s.(mem).(readByte) a) /\
+      forall ca,
+        SameCapAddr s.(mem) s'.(mem) ca \/
+          ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
+             s'.(mem).(readTag) ca = false) \/
+          (exists a, In a (capAddrBytes ca) /\ spillMem a = true).
+  Proof.
+    intros (hthr & e & hext).
+    destruct (extValid _ _ _ _ _ hext) as (hbytes & hcells & _).
+    exact (conj hthr (conj hbytes hcells)).
+  Qed.
+
   (* An external step changes no thread's stack or trusted stack *)
   Lemma external_same_on s s' o :
     OwnsOk owns -> In o owns -> StepExternal s s' -> SameBytesTags (ownB o) (ownB o) s.(mem) s'.(mem).
   Proof.
-    intros hown hin (_ & _ & _ & hcells).
+    intros hown hin hext. destruct (external_changes s s' hext) as (_ & _ & hcells).
     assert (hdev : forall ca a b, In a (capAddrBytes ca) -> ownB o a = true ->
                                   In b (capAddrBytes ca) -> deviceMem b = true -> False).
     { intros ca a b ha hoa hb hdb.
