@@ -1,4 +1,4 @@
-From Stdlib Require Import List Bool Lia.
+From Stdlib Require Import List Bool Lia PeanoNat.
 Import ListNotations.
 From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolation
   ThreadInvariantPreserved.
@@ -21,7 +21,14 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    - thread_confidentiality_based_on_ThreadInvariant: the same as
      thread_confidentiality, stated on whole state invariants;
    - thread_step_writes_based_on_ThreadInvariant: the same as
-     thread_step_writes, stated on whole state invariants. *)
+     thread_step_writes, stated on whole state invariants;
+   - other_thread_not_read: a step of a thread does not depend on
+     another thread's memory;
+   - external_confidentiality: an external step does not depend on a
+     thread's memory;
+   - step_confidentiality: the two above as one theorem, for any step
+     that is not a step of that thread;
+   - thread_noninterference: the same for any number of steps. *)
 
 Section ThreadConfidentiality.
   Context `{layout : Layout}.
@@ -34,6 +41,8 @@ Section ThreadConfidentiality.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
+  (* What is assumed of every external event (Machine.v) *)
+  Hypothesis extValid : ExtValid.
 
   (* The address a is shared: SharedAddr, as a bool *)
   Definition sharedBool (a : Addr) : bool :=
@@ -442,6 +451,31 @@ Section ThreadConfidentiality.
       unfold topFrameStack in *. rewrite hfr in hso. exact hso.
   Qed.
 
+  (* Everything a step of a thread may read is visible to the thread *)
+  Lemma visibleTo_readable o t mA :
+    OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
+    ContainsReadable (visibleTo o) (visibleTo o) mA t.
+  Proof.
+    intros hown hin hmem hok.
+    assert (hvis : forall c, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
+                             SubsetB (infoOf c).(addrs) (visibleTo o)).
+    { intros c hr a ha.
+      pose proof (ReachableCap_infoOk owns o mA _ (capsizePos _ layoutOk) hin hmem
+                    (RegsOk_infoOk owns _ _ (proj1 (proj2 hok))) c hr) as hcok.
+      destruct (okAddrs _ _ _ hcok a ha) as [h | h].
+      - apply own_visible. unfold ownB. rewrite h. reflexivity.
+      - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }
+    assert (hts : SubsetB (trustedStackRegion t) (visibleTo o)).
+    { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
+      apply own_visible. apply trustedStack_sub. exact ha. }
+    split; [| split; [| split; [| split]]].
+    - intros cu i hr _. exact (hvis _ hr).
+    - intros (cu & i & e & _). rewrite e. apply (hvis (Unsealed cu i)). apply Refl. left. exact e.
+    - intros cu i hr _ _. exact (hvis _ hr).
+    - intros cu i hr. split; exact (hvis _ hr).
+    - split; exact hts.
+  Qed.
+
   (* What it is. Take a thread t, with entry o in owns, and two memories
      mA and mB that agree on the addresses visible to that thread
      (SameBytesTags (visibleTo o) (visibleTo o) mA mB). They may differ
@@ -493,23 +527,7 @@ Section ThreadConfidentiality.
   Proof.
     intros hown hin hmem hok.
     apply (thread_confidentiality_reachable (visibleTo o) (visibleTo o)).
-    assert (hvis : forall c, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
-                             SubsetB (infoOf c).(addrs) (visibleTo o)).
-    { intros c hr a ha.
-      pose proof (ReachableCap_infoOk owns o mA _ (capsizePos _ layoutOk) hin hmem
-                    (RegsOk_infoOk owns _ _ (proj1 (proj2 hok))) c hr) as hcok.
-      destruct (okAddrs _ _ _ hcok a ha) as [h | h].
-      - apply own_visible. unfold ownB. rewrite h. reflexivity.
-      - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }
-    assert (hts : SubsetB (trustedStackRegion t) (visibleTo o)).
-    { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
-      apply own_visible. apply trustedStack_sub. exact ha. }
-    split; [| split; [| split; [| split]]].
-    - intros cu i hr _. exact (hvis _ hr).
-    - intros (cu & i & e & _). rewrite e. apply (hvis (Unsealed cu i)). apply Refl. left. exact e.
-    - intros cu i hr _ _. exact (hvis _ hr).
-    - intros cu i hr. split; exact (hvis _ hr).
-    - split; exact hts.
+    exact (visibleTo_readable o t mA hown hin hmem hok).
   Qed.
   (* The same theorem as thread_confidentiality, stated on whole states:
      it assumes ThreadInvariant, the invariant of the full system, of
@@ -569,5 +587,319 @@ Section ThreadConfidentiality.
     intros r hreach.
     pose proof (this_In _ _ _ _ hsplit) as hin.
     exact (thread_step_writes r o t _ _ _ _ t' hown hin hmem hok hreach hstep).
+  Qed.
+  (* ---------------------------------------------------------------- *)
+  (* Noninterference                                                   *)
+  (* ---------------------------------------------------------------- *)
+
+  (* The addresses that are not in the stack or trusted stack of the
+     thread with entry oj, and not in spill memory *)
+  Definition outsideThread (oj : ThreadOwns) : Addr -> bool :=
+    fun a => negb (ownB oj a) && negb (spillMem a).
+
+  Lemma split_other [A] (l p1 : list A) x q1 p2 y q2 :
+    l = p1 ++ x :: q1 -> l = p2 ++ y :: q2 -> length p1 <> length p2 ->
+    In y (p1 ++ q1).
+  Proof.
+    intros ->. revert p2. induction p1 as [| a p1 ih]; intros [| b p2] h hlen; simpl in *.
+    - contradiction.
+    - injection h as _ ->. apply in_elt.
+    - injection h as -> _. left. reflexivity.
+    - injection h as _ h. right. apply (ih p2 h). lia.
+  Qed.
+
+  Lemma visible_outside opre oj opost o :
+    OwnsOk owns -> owns = opre ++ oj :: opost -> In o (opre ++ opost) ->
+    SubsetB (visibleTo o) (outsideThread oj).
+  Proof.
+    intros hown hsplit hin a ha. unfold outsideThread. apply andb_true_iff.
+    unfold visibleTo in ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
+    - split; apply negb_true_iff.
+      + destruct (ownB oj a) eqn:e; [| reflexivity].
+        destruct (proj2 hown opre oj opost hsplit o hin a e ha).
+      + destruct (spillMem a) eqn:e; [| reflexivity].
+        unfold ownB in ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
+        * destruct (spillNotStack _ layoutOk a o e (others_In _ _ _ _ _ hsplit hin) ha).
+        * unfold trustedStackOf in ha. rewrite e in ha. rewrite andb_false_r in ha. discriminate.
+    - apply sharedBool_spec in ha. destruct ha as [hsp hall].
+      split; apply negb_true_iff; [| exact hsp].
+      exact (hall oj (this_In _ _ _ _ hsplit)).
+  Qed.
+
+  Lemma ContainsReadable_sub rb rt rb' rt' m t :
+    SubsetB rb rb' -> SubsetB rt rt' ->
+    ContainsReadable rb rt m t -> ContainsReadable rb' rt' m t.
+  Proof.
+    intros hb ht (h1 & h2 & h3 & h4 & h5). split; [| split; [| split; [| split]]].
+    - intros cu i hr hp a ha. exact (hb a (h1 cu i hr hp a ha)).
+    - intros hf a ha. exact (hb a (h2 hf a ha)).
+    - intros cu i hr hp hq a ha. exact (ht a (h3 cu i hr hp hq a ha)).
+    - intros cu i hr. destruct (h4 cu i hr) as [x y].
+      split; intros a ha; [exact (hb a (x a ha)) | exact (ht a (y a ha))].
+    - destruct h5 as [x y].
+      split; intros a ha; [exact (hb a (x a ha)) | exact (ht a (y a ha))].
+  Qed.
+
+  (* Take two threads: one with entry oj in owns, and another, t, with
+     entry o. Take two memories mA and mB that agree everywhere except
+     in the first thread's stack and trusted stack and in spill memory
+     (outsideThread oj). Then a step of t from mA is also a step of t
+     from mB, with the same new globalRegs and new thread, and the new
+     memories again agree everywhere except there.
+
+     So a step of a thread does not depend on another thread's memory.
+     mA must satisfy the invariant for t (MemOk, ThreadOk). *)
+  Theorem other_thread_not_read opre oj opost o t g mA mB g' mA' t' :
+    OwnsOk owns -> owns = opre ++ oj :: opost -> In o (opre ++ opost) ->
+    MemOk owns mA -> ThreadOk owns o t mA ->
+    SameBytesTags (outsideThread oj) (outsideThread oj) mA mB ->
+    ThreadStep g mA t g' mA' t' ->
+    exists mB', ThreadStep g mB t g' mB' t' /\
+                  SameBytesTags (outsideThread oj) (outsideThread oj) mA' mB'.
+  Proof.
+    intros hown hsplit hin hmem hok.
+    apply (thread_confidentiality_reachable (outsideThread oj) (outsideThread oj)).
+    pose proof (visible_outside opre oj opost o hown hsplit hin) as hsub.
+    apply (ContainsReadable_sub _ _ _ _ _ _ hsub hsub).
+    exact (visibleTo_readable o t mA hown (others_In _ _ _ _ _ hsplit hin) hmem hok).
+  Qed.
+
+  (* An external event depends only on device memory: if two memories
+     agree on a set r that has all of device memory and none of spill
+     memory, they agree on r after the same event *)
+  Lemma ext_transfer r e g mA mB g' mA' :
+    SubsetB deviceMem r -> (forall a, r a = true -> spillMem a = false) ->
+    SameBytesTags r r mA mB -> ext e g mA = (g', mA') ->
+    exists mB', ext e g mB = (g', mB') /\ SameBytesTags r r mA' mB'.
+  Proof.
+    intros hdev hns hsame hext.
+    destruct (extValid _ _ _ _ _ hext) as (hbA & hcA & hread).
+    destruct (hread mB (SameBytesTags_sub _ _ _ _ _ _ hdev hdev hsame)) as (mB' & hextB & hsd).
+    destruct (extValid _ _ _ _ _ hextB) as (hbB & hcB & _).
+    exists mB'. split; [exact hextB |].
+    destruct hsame as [hsb hst]. destruct hsd as [hdb hdt]. split.
+    - intros a ha. destruct (deviceMem a) eqn:ed.
+      + exact (hdb a ed).
+      + rewrite (hbA a ed (hns a ha)), (hbB a ed (hns a ha)). exact (hsb a ha).
+    - intros ca (b & hin & hb).
+      assert (hnsp : forall a, In a (capAddrBytes ca) -> spillMem a = false).
+      { intros a ha. rewrite (spillWhole _ layoutOk a b (same_cell _ _ _ ha hin)).
+        exact (hns b hb). }
+      destruct (existsb deviceMem (capAddrBytes ca)) eqn:ed.
+      + apply hdt. apply existsb_exists in ed. exact ed.
+      + assert (hnd : (exists a, In a (capAddrBytes ca) /\ deviceMem a = true) -> False).
+        { intros (a & ha & hda).
+          assert (existsb deviceMem (capAddrBytes ca) = true)
+            by (apply existsb_exists; exists a; split; assumption).
+          congruence. }
+        destruct (hcA ca) as [[htA _] | [[hd _] | (a & ha & hsa)]];
+          [| destruct (hnd hd) | rewrite (hnsp a ha) in hsa; discriminate].
+        destruct (hcB ca) as [[htB _] | [[hd _] | (a & ha & hsa)]];
+          [| destruct (hnd hd) | rewrite (hnsp a ha) in hsa; discriminate].
+        rewrite <- htA, <- htB. apply hst. exists b. split; assumption.
+  Qed.
+
+  (* What a step is: a step of the n-th thread (counting from 0), or
+     the external event e *)
+  Inductive Label :=
+  | StepOfThread (n : nat)
+  | StepOfEvent (e : Event).
+
+  (* StepThread and StepExternal (Machine.v), with the thread or the
+     event named by the label l *)
+  Definition StepLabelled (l : Label) (s s' : State) : Prop :=
+    match l with
+    | StepOfThread n =>
+        exists pre t t' post,
+          length pre = n /\ s.(threads) = pre ++ t :: post /\
+            ThreadStep s.(globalRegs) s.(mem) t s'.(globalRegs) s'.(mem) t' /\
+            s'.(threads) = pre ++ t' :: post
+    | StepOfEvent e =>
+        s'.(threads) = s.(threads) /\
+          ext e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem))
+    end.
+
+  Lemma StepLabelled_Step l s s' : StepLabelled l s s' -> Step s s'.
+  Proof.
+    destruct l as [n | e].
+    - intros (pre & t & t' & post & _ & hs & hstep & hs'). left.
+      exists pre, t, t', post. split; [exact hs | split; [exact hstep | exact hs']].
+    - intros (hthr & hext). right. split; [exact hthr |]. exists e. exact hext.
+  Qed.
+
+  (* The states sA and sB are the same except for the n-th thread
+     (counting from 0), which has entry oj in owns:
+     - their lists of threads are the same, except that the n-th
+       thread (its registers and program counter) may differ: tA in sA,
+       tB in sB;
+     - they have the same globalRegs;
+     - their memories agree everywhere except in that thread's stack
+       and trusted stack, and in spill memory. *)
+  Definition SameExceptThread (n : nat) (oj : ThreadOwns) (sA sB : State) : Prop :=
+    (exists pre tA tB post,
+        length pre = n /\ sA.(threads) = pre ++ tA :: post /\
+          sB.(threads) = pre ++ tB :: post) /\
+      sB.(globalRegs) = sA.(globalRegs) /\
+      SameBytesTags (outsideThread oj) (outsideThread oj) sA.(mem) sB.(mem).
+
+  Lemma nth_error_here [A] (pre : list A) x post :
+    nth_error (pre ++ x :: post) (length pre) = Some x.
+  Proof. induction pre as [| a pre ih]; simpl; [reflexivity | exact ih]. Qed.
+
+  Lemma nth_error_other [A] (pre : list A) x y post k :
+    k <> length pre ->
+    nth_error (pre ++ x :: post) k = nth_error (pre ++ y :: post) k.
+  Proof.
+    revert k. induction pre as [| a pre ih]; intros [| k] h; simpl in *;
+      try reflexivity; [contradiction | apply ih; lia].
+  Qed.
+
+  (* Two lists that differ only at position n, said by position *)
+  Lemma split_to_nth [A] n (lA lB : list A) :
+    (exists pre x y post,
+        length pre = n /\ lA = pre ++ x :: post /\ lB = pre ++ y :: post) ->
+    n < length lA /\ length lB = length lA /\
+      forall k, k <> n -> nth_error lB k = nth_error lA k.
+  Proof.
+    intros (pre & x & y & post & <- & -> & ->).
+    split; [rewrite length_app; simpl; lia |].
+    split; [rewrite !length_app; reflexivity |].
+    intros k hk. apply nth_error_other. exact hk.
+  Qed.
+
+  Lemma nth_to_split [A] n (lA lB : list A) :
+    n < length lA -> length lB = length lA ->
+    (forall k, k <> n -> nth_error lB k = nth_error lA k) ->
+    exists pre x y post,
+      length pre = n /\ lA = pre ++ x :: post /\ lB = pre ++ y :: post.
+  Proof.
+    revert n lB. induction lA as [| a lA ih]; intros n [| b lB] hlt hlen hnth;
+      simpl in *; try lia.
+    destruct n as [| n].
+    - exists [], a, b, lA. split; [reflexivity |]. split; [reflexivity |]. simpl. f_equal.
+      apply nth_error_ext. intros k. exact (hnth (S k) ltac:(lia)).
+    - destruct (ih n lB) as (pre & x & y & post & hl & -> & ->);
+        [lia | lia | intros k hk; exact (hnth (S k) ltac:(lia)) |].
+      exists (a :: pre), x, y, post. simpl. split; [lia |]. split; [reflexivity |].
+      f_equal. pose proof (hnth 0 ltac:(lia)) as h. simpl in h. congruence.
+  Qed.
+
+  (* Take two states that differ only in one thread (its registers and
+     its memory) and in spill memory (SameExceptThread). Then the external event e from sA
+     is also a step from sB, and the new states again differ only
+     there.
+
+     So an external step does not depend on a thread's registers or
+     memory. It is
+     where ExtValid's last part is used. The invariant is not needed. *)
+  Theorem external_confidentiality opre oj opost e sA sB sA' :
+    owns = opre ++ oj :: opost ->
+    SameExceptThread (length opre) oj sA sB ->
+    StepLabelled (StepOfEvent e) sA sA' ->
+    exists sB', StepLabelled (StepOfEvent e) sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
+  Proof.
+    intros hsplit (hthr & hg & hsame) (hthrA & hext).
+    assert (hdev : SubsetB deviceMem (outsideThread oj)).
+    { intros a ha. destruct (deviceShared _ layoutOk a ha) as [hsp hall].
+      unfold outsideThread. rewrite hsp, (hall oj (this_In _ _ _ _ hsplit)). reflexivity. }
+    assert (hns : forall a, outsideThread oj a = true -> spillMem a = false).
+    { intros a ha. unfold outsideThread in ha. apply andb_true_iff in ha.
+      apply negb_true_iff. exact (proj2 ha). }
+    destruct (ext_transfer (outsideThread oj) e _ _ sB.(mem) _ _ hdev hns hsame hext)
+      as (mB' & hextB & hsameB).
+    - exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := sB.(threads) |}.
+      split; [split; [reflexivity |] | split; [| split; [reflexivity | exact hsameB]]].
+      + simpl. rewrite hg. exact hextB.
+      + simpl. rewrite hthrA. exact hthr.
+  Qed.
+
+  (* Take two states that differ only in the thread with entry oj (its
+     registers and its memory) and in spill memory (SameExceptThread),
+     where sA satisfies the invariant. Take a step l from sA that is not a step of that
+     thread: a step of another thread, or an external event. Then l is
+     also a step from sB, and the new states again differ only there.
+
+     The thread with entry oj is the one at position length opre. *)
+  Theorem step_confidentiality opre oj opost l sA sB sA' :
+    owns = opre ++ oj :: opost ->
+    ThreadInvariant owns sA ->
+    SameExceptThread (length opre) oj sA sB ->
+    l <> StepOfThread (length opre) ->
+    StepLabelled l sA sA' ->
+    exists sB', StepLabelled l sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
+  Proof.
+    intros hsplit hinv hsameS hne hstepL. destruct l as [n | e].
+    2: exact (external_confidentiality opre oj opost e sA sB sA' hsplit hsameS hstepL).
+    destruct hinv as (hown & hmem & hthreads).
+    destruct hsameS as (hthr & hg & hsame).
+    destruct hstepL as (pre & t & t' & post & hlen & hs & hstep & hs').
+    pose proof hthreads as hth. rewrite hs in hth.
+    destruct (Forall2_split _ _ _ _ _ hth) as (opre' & o & opost' & hsplit' & hpre & hok & hpost).
+    assert (hin : In o (opre ++ opost)).
+    { apply (split_other owns opre oj opost opre' o opost' hsplit hsplit').
+      intros heq. apply hne. rewrite heq, (Forall2_length hpre), hlen. reflexivity. }
+    destruct (other_thread_not_read opre oj opost o t _ _ sB.(mem) _ _ t'
+                hown hsplit hin hmem hok hsame hstep) as (mB' & hstepB & hsameB).
+    assert (hnk : n <> length opre) by (intros heq; apply hne; rewrite heq; reflexivity).
+    destruct (split_to_nth _ _ _ hthr) as (hltT & hlenT & hnth).
+    assert (hB : nth_error sB.(threads) n = Some t).
+    { rewrite (hnth n hnk), hs, <- hlen. apply nth_error_here. }
+    destruct (nth_error_split _ _ hB) as (preB & postB & hsB & hlenB).
+    exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := preB ++ t' :: postB |}.
+    split; [| split; [simpl; apply nth_to_split |]].
+    - exists preB, t, t', postB. simpl.
+      split; [exact hlenB |]. split; [exact hsB |].
+      split; [rewrite hg; exact hstepB | reflexivity].
+    - rewrite hs'. rewrite hs in hltT. rewrite !length_app in *. simpl in *. exact hltT.
+    - rewrite hs'. rewrite hsB, hs in hlenT.
+      rewrite !length_app in *. simpl in *. exact hlenT.
+    - intros k hk. rewrite hs'. destruct (Nat.eq_dec k n) as [hkn | hkn].
+      + subst k. transitivity (Some t').
+        * rewrite <- hlenB. apply nth_error_here.
+        * symmetry. rewrite <- hlen. apply nth_error_here.
+      + rewrite (nth_error_other preB t' t postB k) by lia.
+        rewrite (nth_error_other pre t' t post k) by lia.
+        rewrite <- hsB, <- hs. exact (hnth k hk).
+    - split; [reflexivity | exact hsameB].
+  Qed.
+
+  (* A run: the steps named by the list of labels, one after another *)
+  Inductive Run : list Label -> State -> State -> Prop :=
+  | RunDone s : Run [] s s
+  | RunStep l ls s s1 s' : StepLabelled l s s1 -> Run ls s1 s' -> Run (l :: ls) s s'.
+
+  (* Take two states that differ only in the thread with entry oj (its
+     registers and its memory) and in spill memory (SameExceptThread),
+     where sA satisfies the invariant. Take a run from sA in which that thread does not
+     step. Then the same run (the same threads stepping in the same
+     order, and the same external events) can be taken from sB, and the
+     final states again differ only there.
+
+     So what a thread has in its registers, its stack and its trusted
+     stack does not affect anything else: the other threads' registers
+     and memory, shared memory, and globalRegs.
+
+     That thread must not step otherwise it may write what it has to shared
+     memory (which is its own choice). *)
+  Theorem thread_noninterference opre oj opost ls sA sB sA' :
+    owns = opre ++ oj :: opost ->
+    ThreadInvariant owns sA ->
+    SameExceptThread (length opre) oj sA sB ->
+    ~ In (StepOfThread (length opre)) ls ->
+    Run ls sA sA' ->
+    exists sB', Run ls sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
+  Proof.
+    intros hsplit hinv hsame hnot hrun. revert sB hinv hsame hnot.
+    induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros sB hinv hsame hnot.
+    - exists sB. split; [apply RunDone | exact hsame].
+    - destruct (step_confidentiality opre oj opost l s sB s1 hsplit hinv hsame) with (2 := hstep)
+        as (sB1 & hstepB & hsame1).
+      { intros ->. apply hnot. left. reflexivity. }
+      destruct (ih sB1) as (sB' & hrunB & hsame').
+      + exact (thread_invariant_preserved owns layoutOk execValid sysValid extValid _ _ hinv
+                 (StepLabelled_Step _ _ _ hstep)).
+      + exact hsame1.
+      + intros h. apply hnot. right. exact h.
+      + exists sB'. split; [exact (RunStep _ _ _ _ _ hstepB hrunB) | exact hsame'].
   Qed.
 End ThreadConfidentiality.
