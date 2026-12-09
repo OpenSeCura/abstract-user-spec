@@ -6,3 +6,4 @@ ThreadIsolation.v
 ThreadInvariantPreserved.v
 ThreadConfidentiality.v
 SystemCode.v
+CompartmentCall.v
