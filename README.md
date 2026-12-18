@@ -1,0 +1,59 @@
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+# Abstract User Spec
+
+An ISA-independent Rocq spec of threads on a capability machine, with proofs
+of thread isolation, confidentiality and noninterference.
+
+## Model
+
+- **Instructions** are arbitrary: any instruction may change registers and
+  memory in any way, as long as everything it reads, writes or produces is
+  reachable from the caps it holds (`ExecValid` in [Machine.v](Machine.v)).
+- **Threads** have registers, a stack and a trusted stack. They enter the
+  system through atomic **system operations**: `CompartmentCall`,
+  `CompartmentReturn` and `Fault`. These are the atomic spec of the
+  nano-kernel's system calls, which will soon be implemented over CHERIoT in
+  [SpecCheriot](https://github.com/OpenSeCura/SpecCheriot).
+- **The system** is just the threads' state. A step is a step of any one
+  thread (or an external device event), so a context switch can happen at
+  any time. This differs considerably from
+  [cheriot-rtos](https://github.com/CHERIoT-Platform/cheriot-rtos), which
+  inspired it: for example, here interrupts are never turned off. That would
+  be needed only to switch threads, which is modeled implicitly rather than
+  as a separate operation.
+
+## Proven
+
+- Thread isolation ([ThreadIsolation.v](ThreadIsolation.v)), with the
+  invariant preserved ([ThreadInvariantPreserved.v](ThreadInvariantPreserved.v)).
+- Thread confidentiality and noninterference ([ThreadConfidentiality.v](ThreadConfidentiality.v)).
+- System code is never changed or read ([SystemCode.v](SystemCode.v)).
+- Compartment call/return pass only the intended caps ([CompartmentCall.v](CompartmentCall.v)).
+
+## Use of AI
+
+AI was used only to write the proofs. Humans wrote all the definitions, the
+model and the theorem statements.
+
+## Build
+
+`make` (Rocq 9.x).
+
+## License
+
+Apache 2.0 ([LICENSE](LICENSE)). See [CONTRIBUTING.md](CONTRIBUTING.md).
