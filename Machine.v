@@ -728,13 +728,12 @@ Section Machine.
        The conditions, in order:
        1. The first return register holds an integer, not a cap, and that
           integer is the "install" code.
-       2. The stack pointer is a stack cap: unsealed, and able to store
-          Local caps. So the context is taken from this thread's stack and
-          not from arbitrary memory.
-       3. That cap allows loading caps. The system reads the context
-          through the handler's own stack cap, so it obtains nothing the
-          handler could not have loaded itself.
-       4. A fault context can be read there.
+       2. The stack pointer is a stack cap (StackCap): unsealed, able to
+          store Local caps, and with Load/LoadCap/Store/StoreCap
+          permissions. So the context is taken from this thread's stack
+          (not arbitrary memory) and read through the handler's own stack
+          cap, obtaining nothing the handler could not have loaded itself.
+       3. A fault context can be read there.
 
        The context need not be the one the handler was given, nor at the
        same place: the handler may have edited it or built a new one. If
@@ -743,7 +742,6 @@ Section Machine.
     Definition CanInstall (cu : Addr) (i : CapInfo) (ctx : FaultContext) : Prop :=
       (exists b, hd zeroVal v.(regContext).(argsRets) = inr b /\ isInstall b = true) /\
         StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i /\
-        hasPerm i Perm.Load /\ hasPerm i Perm.LoadCap /\
         readFaultContext m cu i = Some ctx.
 
     (* Resume with the context, loaded through the handler's own stack

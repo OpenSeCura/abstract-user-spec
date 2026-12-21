@@ -488,7 +488,7 @@ Section ThreadInvariantPreserved.
     Lemma install_ok f rest :
       v.(trustedStack) = f :: rest -> SysInstall trustedStackMem m v m' v' f rest -> Good.
     Proof.
-      intros hts (cu & i & ctx & (_ & hstk & _ & _ & hrc) & hregs & hpc & hts' & _).
+      intros hts (cu & i & ctx & (_ & hstk & hrc) & hregs & hpc & hts' & _).
       destruct (top_frame f rest hts) as [hf hrest].
       destruct hview as (_ & hsv & _).
       destruct (savedList_inv _ _ hsv) as (hsp & _).
