@@ -495,6 +495,14 @@ Section Machine.
     | _ => false
     end.
 
+  (* Whether the program counter x is an unsealed cap with the System
+     permission (ASR). *)
+  Definition pcHasSystem (x : CapOrBytes) : bool :=
+    match x with
+    | inl (Unsealed _ i) => i.(rights).(perms) Perm.System
+    | _ => false
+    end.
+
   (* x can be fetched through: it is an unsealed cap with the Exec
      permission, and its address is one of its own addresses *)
   Definition Fetchable (x : CapOrBytes) : Prop :=
@@ -840,8 +848,9 @@ Section Machine.
   (* What any instruction semantics must satisfy                      *)
   (* ---------------------------------------------------------------- *)
 
-  (* For every instruction (every exec; system transitions are not
-     instructions, see Layout):
+  (* For every instruction (every exec where, if the program counter is
+     not in sysCode, it is assumed not to have the System permission;
+     system transitions are not instructions, see Layout):
      - the trusted-stack register and sysRegs are unchanged. Only system
        transitions change them;
      - memory changes only as the caps held before allow (ValidMemUpdate);
@@ -888,6 +897,8 @@ Section Machine.
      counter. *)
   Definition ExecValid : Prop :=
     forall g m t g' m' t' o,
+      (pcInSysCode (viewThread m t).(pcc) = false ->
+       pcHasSystem (viewThread m t).(pcc) = false) ->
       exec g m t = (g', m', t', o) ->
       t'.(trustedStackCapReg) = t.(trustedStackCapReg) /\
         t'.(sysRegs) = t.(sysRegs) /\

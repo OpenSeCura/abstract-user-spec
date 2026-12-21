@@ -54,11 +54,13 @@ Section SystemCode.
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: the instruction changes
          nothing *)
-      destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & _ & hsys & _).
+      destruct (execValid _ _ _ _ _ _ _ (PcOk_noSystem owns _ _ (proj2 hregs)) hex)
+        as (_ & _ & _ & _ & _ & _ & _ & hsys & _).
       destruct (hsys epc) as (-> & _). apply SameBytesTags_refl.
     - (* otherwise every cap the thread can reach satisfies condition 4,
          so no unsealed one has an address in the system's code *)
-      apply (exec_same_on_unreachable execValid sysCode g m t g1 m1 t1 _ hex
+      apply (exec_same_on_unreachable execValid sysCode g m t g1 m1 t1 _
+               (PcOk_noSystem owns _ _ (proj2 hregs)) hex
                (sysCodeWhole _ layoutOk)).
       intros a p ha (cu & i & hr & _ & hia).
       pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem
@@ -131,6 +133,7 @@ Section SystemCode.
     intros hown hin hmem hok hpc.
     apply (thread_confidentiality_reachable owns layoutOk execValid sysValid
              (visibleExceptSysCode o) (visibleExceptSysCode o)).
+    { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).

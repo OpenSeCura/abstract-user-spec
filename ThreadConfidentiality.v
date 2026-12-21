@@ -148,14 +148,16 @@ Section ThreadConfidentiality.
   (* After an instruction, the trusted stack and the addresses in the
      stack pointer, if it is a stack cap, are still in r *)
   Lemma after_exec r g m t g1 m1 t1 out :
+    (pcInSysCode (viewThread m t).(pcc) = false ->
+     pcHasSystem (viewThread m t).(pcc) = false) ->
     ContainsWritable r m t -> exec g m t = (g1, m1, t1, out) ->
     SubsetB (trustedStackRegion t1) r /\
       forall cu i,
         StackCap (viewThread m1 t1).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
         SubsetB i.(addrs) r.
   Proof.
-    intros (hstore & hts) hex.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & _).
+    intros hnosys (hstore & hts) hex.
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr & _ & _ & hregs & _).
     split.
     - intros a ha. apply hts. unfold trustedStackRegion in *. rewrite hsr in ha. exact ha.
     - intros cu i (e & _ & _ & _ & hst & _). apply (hstore cu i); [| exact hst].
@@ -208,12 +210,14 @@ Section ThreadConfidentiality.
       (SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt).
 
   Lemma exec_transfer rb rt g mA mB t g1 m1 t1 out :
+    (pcInSysCode (viewThread mA t).(pcc) = false ->
+     pcHasSystem (viewThread mA t).(pcc) = false) ->
     ContainsReadable rb rt mA t -> SameBytesTags rb rt mA mB ->
     exec g mA t = (g1, m1, t1, out) ->
     exists n1, exec g mB t = (g1, n1, t1, out) /\ SameBytesTags rb rt m1 n1.
   Proof.
-    intros (hload & hpc & htag & _ & htsb & htst) hsame hex.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & _ & hread & _).
+    intros hnosys (hload & hpc & htag & _ & htsb & htst) hsame hex.
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & _ & _ & _ & _ & hread & _).
     apply (hread rb rt mB).
     - intros a (cu & i & hr & hp & ha). exact (hload cu i hr hp a ha).
     - exact hpc.
@@ -225,14 +229,16 @@ Section ThreadConfidentiality.
   (* After an instruction, the trusted stack and the addresses in the
      stack pointer, if it is a stack cap, are still in rb and rt *)
   Lemma after_exec_readable rb rt g m t g1 m1 t1 out :
+    (pcInSysCode (viewThread m t).(pcc) = false ->
+     pcHasSystem (viewThread m t).(pcc) = false) ->
     ContainsReadable rb rt m t -> exec g m t = (g1, m1, t1, out) ->
     (SubsetB (trustedStackRegion t1) rb /\ SubsetB (trustedStackRegion t1) rt) /\
       forall cu i,
         StackCap (viewThread m1 t1).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
         SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt.
   Proof.
-    intros (hload & _ & htag & _ & hts) hex.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & _).
+    intros hnosys (hload & _ & htag & _ & hts) hex.
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr & _ & _ & hregs & _).
     split.
     - unfold trustedStackRegion in *. rewrite hsr. exact hts.
     - intros cu i (e & _ & hl & hlc & _).
@@ -243,10 +249,12 @@ Section ThreadConfidentiality.
 
   (* An instruction changes memory only at addresses in r *)
   Lemma exec_writes r g m t g1 m1 t1 out :
+    (pcInSysCode (viewThread m t).(pcc) = false ->
+     pcHasSystem (viewThread m t).(pcc) = false) ->
     ContainsWritable r m t -> exec g m t = (g1, m1, t1, out) -> SameOutside m m1 r.
   Proof.
-    intros (hun & _) hex.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
+    intros hnosys (hun & _) hex.
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & (hcap & hdata & htag) & _).
     split.
     - intros a ha. destruct (hdata a) as [h | (cu & i & hr & hp & hia)]; [exact h |].
       rewrite (hun cu i hr hp a hia) in ha. discriminate.
@@ -336,7 +344,9 @@ Section ThreadConfidentiality.
   (* Confidentiality                                                   *)
   (* ---------------------------------------------------------------- *)
 
-  (* What it is. Take a thread t and two sets of addresses rb and rt
+  (* What it is. Take a thread t whose program counter does not have
+     the System permission outside sysCode, and two sets of addresses
+     rb and rt
      that contain what a step of the thread may read in memory mA: rb
      the bytes, rt the tags (ContainsReadable rb rt mA t). Take another
      memory mB that agrees with mA on the bytes at rb and the tags at rt
@@ -363,9 +373,10 @@ Section ThreadConfidentiality.
      - shared memory that it has no cap to, such as another
        compartment's globals.
 
-     It does not assume the invariant. It uses only what is assumed of
-     instructions (ExecValid), of system transitions (SysValid) and of
-     the readers (LayoutOk).
+     It does not assume the full invariant (only that the program
+     counter has no System permission outside sysCode). It uses only
+     what is assumed of instructions (ExecValid), of system transitions
+     (SysValid) and of the readers (LayoutOk).
 
      thread_confidentiality below is this theorem with rb and rt both
      being all the addresses visible to the thread.
@@ -388,21 +399,23 @@ Section ThreadConfidentiality.
      A step has one result (exec and sys are functions), so the step
      from mB is the only one. *)
   Theorem thread_confidentiality_reachable rb rt t g mA mB g' mA' t' :
+    (pcInSysCode (viewThread mA t).(pcc) = false ->
+     pcHasSystem (viewThread mA t).(pcc) = false) ->
     ContainsReadable rb rt mA t ->
     SameBytesTags rb rt mA mB ->
     ThreadStep g mA t g' mA' t' ->
     exists mB', ThreadStep g mB t g' mB' t' /\ SameBytesTags rb rt mA' mB'.
   Proof.
-    intros hreach hsame hstep.
+    intros hnosys hreach hsame hstep.
     destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
     2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
-    - destruct (exec_transfer rb rt g mA mB t g' m' t' _ hreach hsame hex) as (n1 & hexB & hs1).
+    - destruct (exec_transfer rb rt g mA mB t g' m' t' _ hnosys hreach hsame hex) as (n1 & hexB & hs1).
       exists n1. split; [| exact hs1]. exact (StepUser g mB t g' n1 t' _ hexB).
-    - destruct (exec_transfer rb rt g mA mB t g1 m1 t1 _ hreach hsame hex) as (n1 & hexB & hs1).
-      destruct (after_exec_readable rb rt g mA t g1 m1 t1 _ hreach hex) as (hts1 & hsp1).
+    - destruct (exec_transfer rb rt g mA mB t g1 m1 t1 _ hnosys hreach hsame hex) as (n1 & hexB & hs1).
+      destruct (after_exec_readable rb rt g mA t g1 m1 t1 _ hnosys hreach hex) as (hts1 & hsp1).
       destruct (hsysread rb rt n1 hts1 hsp1) as (n' & hsysB & hsn'); [| exact hs1 |].
       { intros cu i ->.
-        destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & _ & _ & _ & hcall & _).
+        destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & _ & _ & _ & hcall & _).
         destruct hreach as (_ & _ & _ & hent & _).
         exact (hent cu i (hcall _ eq_refl)). }
       exists n'. split; [| exact hsn'].
@@ -449,16 +462,17 @@ Section ThreadConfidentiality.
     assert (hw : forall m2, SameOutside m m2 r ->
                             SameOutside m m2 (fun a => r a || topFrameStack (viewThread m t) a)).
     { intros m2 h. apply (SameOutside_weaken _ _ _ _ h). intros a ha. rewrite ha. reflexivity. }
+    pose proof (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) as hnosys.
     destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
     2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
-    - exact (hw _ (exec_writes r g m t g' m' t' _ hreach hex)).
+    - exact (hw _ (exec_writes r g m t g' m' t' _ hnosys hreach hex)).
     - apply SameOutside_trans with (m2 := m1).
-      { exact (hw _ (exec_writes r g m t g1 m1 t1 _ hreach hex)). }
-      destruct (after_exec r g m t g1 m1 t1 _ hreach hex) as (hts1 & hsp1).
+      { exact (hw _ (exec_writes r g m t g1 m1 t1 _ hnosys hreach hex)). }
+      destruct (after_exec r g m t g1 m1 t1 _ hnosys hreach hex) as (hts1 & hsp1).
       assert (hfr : (viewThread m1 t1).(trustedStack) = (viewThread m t).(trustedStack)).
       { pose proof (exec_same_on owns layoutOk execValid o (trustedStackOf o) g m t g1 m1 t1 _
                       hin hmem hok hex) as hs0.
-        destruct (execValid _ _ _ _ _ _ _ hex) as (hsr1 & _).
+        destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr1 & _).
         apply (tsLocal _ layoutOk t t1 m m1 hsr1).
         unfold trustedStackRegion. rewrite (proj1 hok). apply hs0.
         - destruct hown as [hown1 _]. apply (hown1 o hin).
@@ -543,6 +557,7 @@ Section ThreadConfidentiality.
   Proof.
     intros hown hin hmem hok.
     apply (thread_confidentiality_reachable (visibleTo o) (visibleTo o)).
+    { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     exact (visibleTo_readable o t mA hown hin hmem hok).
   Qed.
   (* The same theorem as thread_confidentiality, stated on whole states:
@@ -675,6 +690,7 @@ Section ThreadConfidentiality.
   Proof.
     intros hown hsplit hin hmem hok.
     apply (thread_confidentiality_reachable (outsideThread oj) (outsideThread oj)).
+    { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     pose proof (visible_outside opre oj opost o hown hsplit hin) as hsub.
     apply (ContainsReadable_sub _ _ _ _ _ _ hsub hsub).
     exact (visibleTo_readable o t mA hown (others_In _ _ _ _ _ hsplit hin) hmem hok).

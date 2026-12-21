@@ -182,12 +182,14 @@ Section ThreadIsolation.
   (* An instruction changes nothing in a region made of whole cells, no
      address of which the thread can reach *)
   Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
+    (pcInSysCode (viewThread m t).(pcc) = false ->
+     pcHasSystem (viewThread m t).(pcc) = false) ->
     exec g m t = (g1, m1, t1, out) -> Aligned r ->
     (forall a p, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False) ->
     SameBytesTags r r m m1.
   Proof.
-    intros hex hal noReach.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (_ & _ & (hcap & hdata & htag) & _).
+    intros hnosys hex hal noReach.
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & (hcap & hdata & htag) & _).
     split.
     - intros a ha. destruct (hdata a) as [e | e]; [exact e | exfalso; eauto].
     - intros ca (b & hb & hrb). destruct (readTag m1 ca) eqn:e1.
@@ -211,7 +213,8 @@ Section ThreadIsolation.
     SameBytesTags r r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
-    apply (exec_same_on_unreachable r g m t g1 m1 t1 _ hex hal).
+    apply (exec_same_on_unreachable r g m t g1 m1 t1 _
+             (PcOk_noSystem owns _ _ (proj2 hheld)) hex hal).
     intros a p ha hra. destruct (hr a ha) as [hns hnsh].
     destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
                 (RegsOk_infoOk owns _ _ hheld) hra)
@@ -226,7 +229,8 @@ Section ThreadIsolation.
   Proof.
     intros hown hin hmem hok hex.
     pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 _ hin hmem hok hex) as hsame.
-    destruct (execValid _ _ _ _ _ _ _ hex) as (hsr & _ & _ & hregs & hpc & _ & _ & hsys & _).
+    destruct (execValid _ _ _ _ _ _ _ (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) hex)
+      as (hsr & _ & _ & hregs & hpc & _ & _ & hsys & _).
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: nothing changed *)
       destruct (hsys eq_refl) as (-> & -> & _). exact hok.

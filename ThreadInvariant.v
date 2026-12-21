@@ -138,17 +138,21 @@ Section ThreadInvariant.
                        SubsetB i.(addrs) S
       }.
 
-    (* What it is. If the cap c has an address in the system's code,
-       then c is a sentry, and the address it leads to (its cursor) is
-       in the system's code.
+    (* What it is. If the cap c has an address in the system's code, or
+       has the System permission (Perm.System), then c is a sentry whose
+       cursor is in the system's code.
 
        What it is for. It is condition 4 of CapOk. A thread then has no
-       unsealed cap with an address in the system's code, so it cannot
-       read or write the system's code. All it can do with such a cap is
-       jump to it, and that enters the system (see ExecValid). *)
+       unsealed cap with an address in the system's code or with the
+       System permission, so it cannot read or write the system's code
+       or access system registers outside sysCode. All it can do with
+       such a cap is jump to it, and that enters the system (see
+       ExecValid). *)
     Definition SysSealed (c : Cap) : Prop :=
-      forall a, (infoOf c).(addrs) a = true -> sysCode a = true ->
-                exists s cu i, c = Sealed (inl s) cu i /\ sysCode cu = true.
+      (forall a, (infoOf c).(addrs) a = true -> sysCode a = true ->
+                 exists s cu i, c = Sealed (inl s) cu i /\ sysCode cu = true) /\
+      (hasPerm (infoOf c) Perm.System ->
+       exists s cu i, c = Sealed (inl s) cu i /\ sysCode cu = true).
 
     (* What it is. CapOk S c:
        - the CapInfo of the cap c satisfies InfoOk S. "Conditions 1, 2,
@@ -628,21 +632,32 @@ Section ThreadInvariant.
     Proof. intros hin [h1 h2]. split; [exact (InfoOk_noAddrs o _ hin h1) | exact h2]. Qed.
 
     (* An unsealed cap, or a cap sealed with a data key, satisfies
-       SysSealed only if it has no address in the system's code *)
+       SysSealed only if it has no address in the system's code and does
+       not have the System permission *)
     Lemma SysSealed_unsealed cu i a :
       SysSealed (Unsealed cu i) -> i.(addrs) a = true -> sysCode a = true -> False.
-    Proof. intros h ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+    Proof. intros [h _] ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
 
     Lemma SysSealed_data k cu i a :
       SysSealed (Sealed (inr k) cu i) -> i.(addrs) a = true -> sysCode a = true -> False.
-    Proof. intros h ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+    Proof. intros [h _] ha hs. destruct (h a ha hs) as (s & cu' & i' & e & _). discriminate e. Qed.
 
-    (* A cap all of whose addresses are in an unsealed cap that
-       satisfies SysSealed, satisfies SysSealed *)
+    Lemma SysSealed_noSystem_unsealed cu i :
+      SysSealed (Unsealed cu i) -> hasPerm i Perm.System -> False.
+    Proof. intros [_ h] hs. destruct (h hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+
+    Lemma SysSealed_noSystem_data k cu i :
+      SysSealed (Sealed (inr k) cu i) -> hasPerm i Perm.System -> False.
+    Proof. intros [_ h] hs. destruct (h hs) as (s & cu' & i' & e & _). discriminate e. Qed.
+
+    (* A cap whose info is bounded by an unsealed cap that satisfies
+       SysSealed, satisfies SysSealed *)
     Lemma SysSealed_sub cu i c :
-      SysSealed (Unsealed cu i) -> SubsetB (infoOf c).(addrs) i.(addrs) -> SysSealed c.
+      SysSealed (Unsealed cu i) -> CapInfo_le (infoOf c) i -> SysSealed c.
     Proof.
-      intros h hsub a ha hs. exfalso. exact (SysSealed_unsealed cu i a h (hsub a ha) hs).
+      intros h hle. split.
+      - intros a ha hs. exfalso. exact (SysSealed_unsealed cu i a h (addrsLe _ _ hle a ha) hs).
+      - intros hs. exfalso. exact (SysSealed_noSystem_unsealed cu i h (permsLe _ _ (rightsLe _ _ hle) Perm.System hs)).
     Qed.
 
     Lemma CapOk_Restrict S y z : Restrict y z -> CapOk S y -> CapOk S z.
@@ -650,11 +665,14 @@ Section ThreadInvariant.
       unfold Restrict. destruct y as [cu i | k cu i].
       - intros (cu' & i' & -> & hle) [h1 h2]. split.
         + exact (InfoOk_le _ _ _ hle h1).
-        + apply (SysSealed_sub cu i _ h2). exact (addrsLe _ _ hle).
-      - intros (i' & -> & hle & hge) [h1 h2]. split.
+        + exact (SysSealed_sub cu i (Unsealed cu' i') h2 hle).
+      - intros (i' & -> & hle & hge) [h1 [h2a h2p]]. split.
         + exact (InfoOk_le _ _ _ hle h1).
-        + intros a ha hs. destruct (h2 a (addrsLe _ _ hle a ha) hs) as (s & cu' & i'' & e & hcu).
-          injection e as -> -> _. exists s, cu', i'. split; [reflexivity | exact hcu].
+        + split.
+          * intros a ha hs. destruct (h2a a (addrsLe _ _ hle a ha) hs) as (s & cu' & i'' & e & hcu).
+            injection e as -> -> _. exists s, cu', i'. split; [reflexivity | exact hcu].
+          * intros hs. destruct (h2p (permsLe _ _ (rightsLe _ _ hle) Perm.System hs)) as (s & cu' & i'' & e & hcu).
+            injection e as -> -> _. exists s, cu', i'. split; [reflexivity | exact hcu].
     Qed.
 
     Lemma CapOk_attenuateCap S a c : CapOk S c -> CapOk S (attenuateCap a c).
@@ -698,24 +716,38 @@ Section ThreadInvariant.
         apply CapOk_attenuateCap.
         exact (MemOk_covered o m a ca y hpos hin hmem (proj1 IHx) hcov hrd).
       - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->).
-        split; [exact (proj1 IHy) |].
-        intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy) hs).
       - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & ->).
-        split; [exact (proj1 IHy) |].
-        intros b hb hs. exfalso. exact (SysSealed_data k cy i b (proj2 IHy) hb hs).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_data k cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_data k cy i (proj2 IHy) hs).
       - destruct yz as (cy & i & cu & -> & _ & ->).
-        split; [exact (proj1 IHy) |].
-        intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy) hs).
     Qed.
 
     (* What a sentry that satisfies CapOk S leads to, satisfies PcOk S *)
     Lemma PcOk_sentry S s cu i : CapOk S (Sealed (inl s) cu i) -> PcOk S (inl (Unsealed cu i)).
     Proof.
-      intros [h1 h2]. split.
+      intros [h1 [h2a h2p]]. split.
       - intros c e. injection e as <-. exact h1.
-      - cbn. intros hcu c e. injection e as <-. split; [exact h1 |].
-        intros a ha hs. exfalso.
-        destruct (h2 a ha hs) as (s' & cu' & i' & e & hcu'). injection e as _ <- _. congruence.
+      - cbn. intros hcu c e. injection e as <-. split; [exact h1 | split].
+        + intros a ha hs. exfalso.
+          destruct (h2a a ha hs) as (s' & cu' & i' & e & hcu'). injection e as _ <- _. congruence.
+        + intros hs. exfalso.
+          destruct (h2p hs) as (s' & cu' & i' & e & hcu'). injection e as _ <- _. congruence.
+    Qed.
+
+    (* A program counter satisfying PcOk S has no System permission outside sysCode *)
+    Lemma PcOk_noSystem S x :
+      PcOk S x -> pcInSysCode x = false -> pcHasSystem x = false.
+    Proof.
+      intros [_ hv] hu. destruct x as [[cu i | k cu i] | b]; [| reflexivity | reflexivity].
+      cbn. destruct (perms (rights i) Perm.System) eqn:hs; [| reflexivity].
+      exfalso. exact (SysSealed_noSystem_unsealed cu i (proj2 (hv hu _ eq_refl)) hs).
     Qed.
 
     (* A value that satisfies ValOk S satisfies PcOk S *)
