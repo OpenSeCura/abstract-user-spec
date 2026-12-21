@@ -856,8 +856,9 @@ Section Machine.
      - memory changes only as the caps held before allow (ValidMemUpdate);
      - every cap in the new registers is data-reachable (ReachableCap)
        from the caps held before;
-     - the new program counter is exec-reachable (ReachableExec) from the
-       caps held before;
+     - if the program counter before the instruction can be fetched
+       through (Fetchable), the new program counter is exec-reachable
+       (ReachableExec) from the caps held before;
      - if the outcome is CompartmentCall r, then r is data-reachable from
        the caps held before;
      - the instruction reads memory only as the caps held before allow:
@@ -905,7 +906,8 @@ Section Machine.
         ValidMemUpdate m (heldAllRegs (viewThread m t)) m' /\
         (forall c, heldNonPccRegs (viewThread m' t') c ->
                    ReachableCap m (heldAllRegs (viewThread m t)) c) /\
-        (forall c, (viewThread m' t').(pcc) = inl c ->
+        (Fetchable (viewThread m t).(pcc) ->
+         forall c, (viewThread m' t').(pcc) = inl c ->
                    ReachableExec m (heldAllRegs (viewThread m t)) c) /\
         (forall r, o = inr (CompartmentCall r) ->
                    ReachableCap m (heldAllRegs (viewThread m t)) r) /\

@@ -230,24 +230,36 @@ Section ThreadIsolation.
     intros hown hin hmem hok hex.
     pose proof (exec_same_on o (trustedStackOf o) g m t g1 m1 t1 _ hin hmem hok hex) as hsame.
     destruct (execValid _ _ _ _ _ _ _ (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) hex)
-      as (hsr & _ & _ & hregs & hpc & _ & _ & hsys & _).
+      as (hsr & _ & _ & hregs & hpc & _ & _ & hsys & hnf).
     destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
     - (* the thread had entered the system: nothing changed *)
       destruct (hsys eq_refl) as (-> & -> & _). exact hok.
-    - destruct hok as (htsp & hheld & hframes).
-      pose proof (RegsOk_user owns _ _ hheld epc) as hall.
-      split; [|split].
-      + rewrite hsr. exact htsp.
-      + split.
-        * intros c hc.
-          exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hregs c hc)).
-        * destruct (pcc (viewThread m1 t1)) as [c | b] eqn:e.
-          -- exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hpc c eq_refl)).
-          -- apply PcOk_ValOk. intros c e'. discriminate e'.
-      + rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
-        unfold trustedStackRegion. rewrite htsp. apply hsame.
-        * destruct hown as [hown _]. apply (hown o hin).
-        * intros a ha. exact (trustedStack_not_stack o a hown hin ha).
+    - assert (hdec : Fetchable (viewThread m t).(pcc) \/ ~ Fetchable (viewThread m t).(pcc)).
+      { unfold Fetchable, hasPerm. destruct (viewThread m t).(pcc) as [[cu i | k cu i] | b].
+        - destruct (i.(rights).(perms) Perm.Exec) eqn:hexec; destruct (i.(addrs) cu) eqn:haddr.
+          + left. exists cu, i. auto.
+          + right. intros (cu' & i' & heq & _ & h). inversion heq; subst. congruence.
+          + right. intros (cu' & i' & heq & h & _). inversion heq; subst. congruence.
+          + right. intros (cu' & i' & heq & h & _). inversion heq; subst. congruence.
+        - right. intros (cu' & i' & heq & _). discriminate heq.
+        - right. intros (cu' & i' & heq & _). discriminate heq. }
+      destruct hdec as [hfetch | hnotfetch].
+      + destruct hok as (htsp & hheld & hframes).
+        pose proof (RegsOk_user owns _ _ hheld epc) as hall.
+        split; [|split].
+        * rewrite hsr. exact htsp.
+        * split.
+          -- intros c hc.
+             exact (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hregs c hc)).
+          -- destruct (pcc (viewThread m1 t1)) as [c | b] eqn:e.
+             ++ exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hpc hfetch c eq_refl)).
+             ++ apply PcOk_ValOk. intros c e'. discriminate e'.
+        * rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
+          unfold trustedStackRegion. rewrite htsp. apply hsame.
+          -- destruct hown as [hown _]. apply (hown o hin).
+          -- intros a ha. exact (trustedStack_not_stack o a hown hin ha).
+      + (* program counter is not fetchable: nothing changed *)
+        destruct (hnf hnotfetch) as (-> & -> & _). exact hok.
   Qed.
 
   (* ---------------------------------------------------------------- *)
