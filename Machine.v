@@ -419,6 +419,29 @@ Section Machine.
        argsRets := map (attVal i) r.(argsRets);
        scratch := map (attVal i) r.(scratch) |}.
 
+  (* v1 holds no more authority than v2: if v2 is a cap, v1 is either
+     a restriction of it (Restrict) or plain bytes; if v2 is plain
+     bytes, v1 is the same bytes. *)
+  Definition ValLe (v1 v2 : CapOrBytes) : Prop :=
+    match v2 with
+    | inl c2 => match v1 with
+                | inl c1 => Restrict c2 c1
+                | inr _ => True
+                end
+    | inr b2 => v1 = inr b2
+    end.
+
+  Definition SavedLe (s1 s2 : CrossCompartmentSaves) : Prop :=
+    ValLe s1.(stackPtr) s2.(stackPtr) /\
+      ValLe s1.(globalsPtr) s2.(globalsPtr) /\
+      ValLe s1.(retAddr) s2.(retAddr) /\
+      Forall2 ValLe s1.(calleeSaved) s2.(calleeSaved).
+
+  Definition RegsLe (r1 r2 : RegContext) : Prop :=
+    SavedLe r1.(crossCompartmentSaves) r2.(crossCompartmentSaves) /\
+      Forall2 ValLe r1.(argsRets) r2.(argsRets) /\
+      Forall2 ValLe r1.(scratch) r2.(scratch).
+
   Definition Zeroed (m : Memory) (r : Addr -> bool) : Prop :=
     forall a, r a = true ->
               m.(readByte) a = zeroByte /\ m.(readTag) (toCapAddr a) = false.
@@ -724,11 +747,15 @@ Section Machine.
         readFaultContext m cu i = Some ctx.
 
     (* Resume with the context, loaded through the handler's own stack
-       cap. The program counter is rebuilt from the compartment's code. *)
+       cap. Each installed register has no more authority than the
+       corresponding register of attRegs i ctx.(faultRegs) (RegsLe:
+       implementations with compressed permissions may attenuate
+       strictly more than attRegs). The program counter is rebuilt from
+       the compartment's code. *)
     Definition SysInstall (f : Frame) (rest : list Frame) : Prop :=
       exists cu i ctx,
         CanInstall cu i ctx /\
-          v'.(regContext) = attRegs i ctx.(faultRegs) /\
+          RegsLe v'.(regContext) (attRegs i ctx.(faultRegs)) /\
           EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) /\
           v'.(trustedStack) =
             {| saved := f.(saved); callee := f.(callee);

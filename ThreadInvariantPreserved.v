@@ -209,6 +209,30 @@ Section ThreadInvariantPreserved.
       - apply ValOk_inl. apply CapOk_attenuateCap. exact (h c hx).
       - apply ValOk_inr.
     Qed.
+
+    Lemma ValOk_le v1 v2 : ValLe v1 v2 -> ValOk S v2 -> ValOk S v1.
+    Proof.
+      destruct v2 as [c2 | b2]; destruct v1 as [c1 | b1]; cbn; intro hle.
+      - intro hok. apply ValOk_inl. exact (CapOk_Restrict owns _ _ _ hle (hok _ eq_refl)).
+      - intros _. apply ValOk_inr.
+      - discriminate hle.
+      - intros _. apply ValOk_inr.
+    Qed.
+
+    Lemma Forall_ValLe l1 l2 :
+      Forall2 ValLe l1 l2 -> Forall (ValOk S) l2 -> Forall (ValOk S) l1.
+    Proof.
+      induction 1 as [| x1 x2 l1 l2 hle _ ih]; intro hok; [constructor |].
+      inversion hok as [| ? ? hx hl]; subst.
+      constructor; [exact (ValOk_le x1 x2 hle hx) | exact (ih hl)].
+    Qed.
+
+    Lemma SavedLe_savedList s1 s2 :
+      SavedLe s1 s2 -> Forall2 ValLe (savedList s1) (savedList s2).
+    Proof.
+      intros (h1 & h2 & h3 & h4).
+      constructor; [exact h1 | constructor; [exact h2 | constructor; [exact h3 | exact h4]]].
+    Qed.
   End Values.
 
   Lemma FrameOk_mk S sv comp n b :
@@ -477,19 +501,20 @@ Section ThreadInvariantPreserved.
         destruct (contextLocal _ layoutOk m _ _ ctx hrc x hx) as (ca & hcov & hrd).
         exact (MemOk_covered owns o m _ ca x (capsizePos _ layoutOk) hin hmem iOk hcov hrd). }
       destruct hf as (hsaved & hcode & hglob & hsub).
+      destruct hregs as (hregSv & hregAr & hregSc).
       split.
       - split; [|split; [|split]].
         + exact (EnterAt_ok _ _ _ _ hcode hpc).
-        + rewrite hregs.
+        + eapply Forall_ValLe; [exact (SavedLe_savedList _ _ hregSv) |].
           change (Forall (ValOk (stackOf o))
                     (map (attVal i) (savedList ctx.(faultRegs).(crossCompartmentSaves)))).
           apply Forall_map_att. intros x hx. apply hctx. unfold regList.
           apply in_or_app. left. exact hx.
-        + rewrite hregs.
+        + eapply Forall_ValLe; [exact hregAr |].
           change (Forall (ValOk (stackOf o)) (map (attVal i) ctx.(faultRegs).(argsRets))).
           apply Forall_map_att. intros x hx. apply hctx. unfold regList.
           apply in_or_app. right. apply in_or_app. left. exact hx.
-        + rewrite hregs.
+        + eapply Forall_ValLe; [exact hregSc |].
           change (Forall (ValOk (stackOf o)) (map (attVal i) ctx.(faultRegs).(scratch))).
           apply Forall_map_att. intros x hx. apply hctx. unfold regList.
           apply in_or_app. right. apply in_or_app. right. exact hx.
