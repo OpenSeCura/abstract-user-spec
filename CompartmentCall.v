@@ -163,10 +163,10 @@ Section CompartmentCall.
       + right. left. apply (OnlyStack_le _ y z); [| exact sy].
         destruct y as [cy iy | k cy iy]; simpl in yz.
         * destruct yz as (cu' & i' & -> & hle). exact hle.
-        * destruct yz as (i' & -> & hle & _). exact hle.
+        * destruct yz as (i' & -> & hsle). exact (CapInfo_sealed_le_le _ _ hsle).
       + right. right. destruct ty as (cu & i & -> & hsub). simpl in yz.
-        destruct yz as (i' & -> & hle & _). exists cu, i'. split; [reflexivity |].
-        intros a ha. exact (hsub a (addrsLe _ _ hle a ha)).
+        destruct yz as (i' & -> & hsle). exists cu, i'. split; [reflexivity |].
+        intros a ha. exact (hsub a (addrsLe _ _ (CapInfo_sealed_le_le _ _ hsle) a ha)).
     - destruct IHx as [rx | [sx | tx]].
       + left. exact (StepLoadCap _ _ x rx y z xyz).
       + destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & _).

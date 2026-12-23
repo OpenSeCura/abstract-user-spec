@@ -674,7 +674,8 @@ Section ThreadInvariant.
       - intros (cu' & i' & -> & hle) [h1 h2]. split.
         + exact (InfoOk_le _ _ _ hle h1).
         + exact (SysSealed_sub cu i (Unsealed cu' i') h2 hle).
-      - intros (i' & -> & hle & hge) [h1 [h2a h2p]]. split.
+      - intros (i' & -> & hsle) [h1 [h2a h2p]].
+        pose proof (CapInfo_sealed_le_le _ _ hsle) as hle. split.
         + exact (InfoOk_le _ _ _ hle h1).
         + split.
           * intros a ha hs. destruct (h2a a (addrsLe _ _ hle a ha) hs) as (s & cu' & i'' & e & hcu).

@@ -48,6 +48,40 @@ Inductive Sentry :=
 | CallSentry
 | RetSentry.
 
+(* The part of a cap that load attenuation masks. *)
+Record Rights := {
+    perms : Perm.t -> bool;
+    canStore : Label.t -> bool;    (* labels of caps that can be stored through this cap *)
+    canBeStored : Label.t -> bool  (* labels this cap can be stored under *)
+  }.
+
+Definition SubsetB [A] (f g : A -> bool) := forall x, f x = true -> g x = true.
+Definition meetB [A] (f g : A -> bool) : A -> bool := fun x => f x && g x.
+Definition meetB_masked [A] (mut f g : A -> bool) : A -> bool :=
+  fun x => (if mut x then f x else true) && g x.
+
+Record Rights_le (r1 r2 : Rights) : Prop := {
+    permsLe : SubsetB r1.(perms) r2.(perms);
+    canStoreLe : SubsetB r1.(canStore) r2.(canStore);
+    canBeStoredLe : SubsetB r1.(canBeStored) r2.(canBeStored)
+  }.
+
+Definition Rights_sealed_le (mut r1 r2 : Rights) : Prop :=
+  Rights_le r1 r2 /\
+  (forall p, mut.(perms) p = false -> r2.(perms) p = true -> r1.(perms) p = true) /\
+  (forall l, mut.(canStore) l = false -> r2.(canStore) l = true -> r1.(canStore) l = true) /\
+  (forall l, mut.(canBeStored) l = false -> r2.(canBeStored) l = true -> r1.(canBeStored) l = true).
+
+Definition Rights_meet (r1 r2 : Rights) : Rights :=
+  {| perms := meetB r1.(perms) r2.(perms);
+     canStore := meetB r1.(canStore) r2.(canStore);
+     canBeStored := meetB r1.(canBeStored) r2.(canBeStored) |}.
+
+Definition Rights_meet_masked (mut k r : Rights) : Rights :=
+  {| perms := meetB_masked mut.(perms) k.(perms) r.(perms);
+     canStore := meetB_masked mut.(canStore) k.(canStore) r.(canStore);
+     canBeStored := meetB_masked mut.(canBeStored) k.(canBeStored) r.(canBeStored) |}.
+
 Class MachineParams := {
     CAPSIZE_BYTES : nat;
 
@@ -72,7 +106,12 @@ Class MachineParams := {
     (* The byte addresses of that region, in order *)
     capAddrBytes : CapAddr -> list Addr;
     capAddrBytes_spec : forall a ca, In a (capAddrBytes ca) <-> toCapAddr a = ca;
-    capAddrBytes_len : forall ca, length (capAddrBytes ca) = CAPSIZE_BYTES
+    capAddrBytes_len : forall ca, length (capAddrBytes ca) = CAPSIZE_BYTES;
+
+    (* Which bits of a sealed cap's rights and keep may shrink (via
+       Restrict or load attenuation) without unsealing it *)
+    sealedMutableRights : Rights;
+    sealedMutableKeep : Rights
   }.
 
 Section Machine.
@@ -93,13 +132,6 @@ Section Machine.
     | SealData k => inr k
     end.
 
-  (* The part of a cap that load attenuation masks. *)
-  Record Rights := {
-      perms : Perm.t -> bool;
-      canStore : Label.t -> bool;    (* labels of caps that can be stored through this cap *)
-      canBeStored : Label.t -> bool  (* labels this cap can be stored under *)
-    }.
-
   (* The authority of a cap: every field can only shrink. *)
   Record CapInfo := {
       rights : Rights;
@@ -114,7 +146,9 @@ Section Machine.
   (* The cursor carries no authority and may be outside addrs.
      Only an Unsealed cap confers authority: matching on Unsealed is the
      only way to get at a CapInfo to use it.
-     A Sealed cap is immutable, and not attenuated when loaded. *)
+     A Sealed cap's seal, cursor, bounds, and keys are immutable; only
+     the rights/keep bits allowed by sealedMutableRights/sealedMutableKeep
+     may shrink (via Restrict or load attenuation). *)
   Inductive Cap :=
   | Unsealed (cursor : Addr) (info : CapInfo)
   | Sealed (k : Key) (cursor : Addr) (info : CapInfo).
@@ -122,15 +156,6 @@ Section Machine.
   (* ---------------------------------------------------------------- *)
   (* Order: a cap's authority can only go down                         *)
   (* ---------------------------------------------------------------- *)
-
-  Definition SubsetB [A] (f g : A -> bool) := forall x, f x = true -> g x = true.
-  Definition meetB [A] (f g : A -> bool) : A -> bool := fun x => f x && g x.
-
-  Record Rights_le (r1 r2 : Rights) : Prop := {
-      permsLe : SubsetB r1.(perms) r2.(perms);
-      canStoreLe : SubsetB r1.(canStore) r2.(canStore);
-      canBeStoredLe : SubsetB r1.(canBeStored) r2.(canBeStored)
-    }.
 
   Record CapInfo_le (i1 i2 : CapInfo) : Prop := {
       rightsLe : Rights_le i1.(rights) i2.(rights);
@@ -144,10 +169,15 @@ Section Machine.
   Definition CapInfo_equiv (i1 i2 : CapInfo) : Prop :=
     CapInfo_le i1 i2 /\ CapInfo_le i2 i1.
 
-  Definition Rights_meet (r1 r2 : Rights) : Rights :=
-    {| perms := meetB r1.(perms) r2.(perms);
-       canStore := meetB r1.(canStore) r2.(canStore);
-       canBeStored := meetB r1.(canBeStored) r2.(canBeStored) |}.
+  (* Order for sealed caps: sealK, unsealK, addrs, and all non-mutable
+     rights/keep bits are unchanged; mutable rights/keep bits may shrink. *)
+  Record CapInfo_sealed_le (i1 i2 : CapInfo) : Prop := {
+      sealedRightsLe : Rights_sealed_le sealedMutableRights i1.(rights) i2.(rights);
+      sealedKeepLe : Rights_sealed_le sealedMutableKeep i1.(keep) i2.(keep);
+      sealedSealKEq : SubsetB i1.(sealK) i2.(sealK) /\ SubsetB i2.(sealK) i1.(sealK);
+      sealedUnsealKEq : SubsetB i1.(unsealK) i2.(unsealK) /\ SubsetB i2.(unsealK) i1.(unsealK);
+      sealedAddrsEq : SubsetB i1.(addrs) i2.(addrs) /\ SubsetB i2.(addrs) i1.(addrs)
+    }.
 
   (* ---------------------------------------------------------------- *)
   (* Helpers                                                           *)
@@ -166,11 +196,19 @@ Section Machine.
        unsealK := i.(unsealK);
        addrs := i.(addrs) |}.
 
-  (* Sealed caps are loaded as is *)
+  (* Load attenuation for sealed caps: only mask bits permitted by
+     sealedMutableRights / sealedMutableKeep *)
+  Definition attenuateSealed (k : Rights) (i : CapInfo) : CapInfo :=
+    {| rights := Rights_meet_masked sealedMutableRights k i.(rights);
+       keep := Rights_meet_masked sealedMutableKeep k i.(keep);
+       sealK := i.(sealK);
+       unsealK := i.(unsealK);
+       addrs := i.(addrs) |}.
+
   Definition attenuateCap (auth : CapInfo) (c : Cap) : Cap :=
     match c with
     | Unsealed cu i => Unsealed cu (attenuate auth.(keep) i)
-    | Sealed _ _ _ => c
+    | Sealed k cu i => Sealed k cu (attenuateSealed auth.(keep) i)
     end.
 
   (* The labels a cap can be stored under. This is the one property of a
@@ -210,11 +248,12 @@ Section Memory.
     Section CapStep.
       Variable x y z : Cap.
 
-      (* Unsealed: cursor is free, info can only shrink. Sealed: immutable. *)
+      (* Unsealed: cursor is free, info can only shrink.
+         Sealed: cursor and seal are fixed; only mutable rights/keep bits may shrink. *)
       Definition Restrict : Prop :=
         match y with
         | Unsealed _ i => exists cu' i', z = Unsealed cu' i' /\ CapInfo_le i' i
-        | Sealed k cu i => exists i', z = Sealed k cu i' /\ CapInfo_equiv i' i
+        | Sealed k cu i => exists i', z = Sealed k cu i' /\ CapInfo_sealed_le i' i
         end.
 
       (* z is y loaded from memory through x *)
@@ -333,24 +372,59 @@ Section Memory.
   Lemma meetB_le_r [A] (f g : A -> bool) : SubsetB (meetB f g) g.
   Proof. intros x h; apply andb_true_iff in h; apply h. Qed.
 
+  Lemma meetB_masked_le_r [A] (mut f g : A -> bool) : SubsetB (meetB_masked mut f g) g.
+  Proof. intros x h; unfold meetB_masked in h; apply andb_true_iff in h; exact (proj2 h). Qed.
+
   Lemma Rights_le_refl r : Rights_le r r.
   Proof. constructor; apply SubsetB_refl. Qed.
+
+  Lemma Rights_sealed_le_refl mut r : Rights_sealed_le mut r r.
+  Proof. repeat split; try apply Rights_le_refl; auto. Qed.
 
   Lemma CapInfo_le_refl i : CapInfo_le i i.
   Proof. constructor; try apply Rights_le_refl; apply SubsetB_refl. Qed.
 
+  Lemma CapInfo_sealed_le_le i1 i2 : CapInfo_sealed_le i1 i2 -> CapInfo_le i1 i2.
+  Proof.
+    intros [hr hk hs hu ha]. constructor;
+      [apply hr | apply hk | apply hs | apply hu | apply ha].
+  Qed.
+
+  Lemma CapInfo_sealed_le_refl i : CapInfo_sealed_le i i.
+  Proof.
+    constructor; try apply Rights_sealed_le_refl; split; apply SubsetB_refl.
+  Qed.
+
   Lemma Rights_meet_le_r k r : Rights_le (Rights_meet k r) r.
   Proof. constructor; apply meetB_le_r. Qed.
 
+  Lemma Rights_meet_masked_sealed_le mut k r :
+    Rights_sealed_le mut (Rights_meet_masked mut k r) r.
+  Proof.
+    unfold Rights_sealed_le. split; [constructor; apply meetB_masked_le_r |].
+    repeat split.
+    - intros p hm hp. unfold Rights_meet_masked, meetB_masked; cbn [perms].
+      rewrite hm. exact hp.
+    - intros l hm hl. unfold Rights_meet_masked, meetB_masked; cbn [canStore].
+      rewrite hm. exact hl.
+    - intros l hm hl. unfold Rights_meet_masked, meetB_masked; cbn [canBeStored].
+      rewrite hm. exact hl.
+  Qed.
+
   Lemma attenuate_le k i : CapInfo_le (attenuate k i) i.
   Proof. constructor; try apply Rights_meet_le_r; apply SubsetB_refl. Qed.
+
+  Lemma attenuateSealed_le k i : CapInfo_sealed_le (attenuateSealed k i) i.
+  Proof.
+    constructor; try apply Rights_meet_masked_sealed_le; split; apply SubsetB_refl.
+  Qed.
 
   (* Loading never yields more than restricting what was stored *)
   Lemma attenuateCap_Restrict a y : Restrict y (attenuateCap a y).
   Proof.
     destruct y as [cu i | k cu i]; cbn.
     - exists cu, (attenuate (keep a) i). split; [reflexivity | apply attenuate_le].
-    - exists i. split; [reflexivity | split; apply CapInfo_le_refl].
+    - exists (attenuateSealed (keep a) i). split; [reflexivity | apply attenuateSealed_le].
   Qed.
 
   Lemma readCap_same mem mem' ca :
