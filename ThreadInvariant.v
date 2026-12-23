@@ -179,39 +179,47 @@ Section ThreadInvariant.
 
     (* What it is. For every cap stored in memory, depending on where it
        is stored:
-       - If it is stored in shared memory: it satisfies CapOk noAddrs.
-         That is, every address in the cap is shared, and if the cap
-         can store Local caps then it has no addresses at all.
+       - If it is stored in shared memory outside the system's code: it
+         satisfies CapOk noAddrs. That is, every address in the cap is
+         shared, and if the cap can store Local caps then it has no
+         addresses at all.
        - If it is stored in thread o's stack: it satisfies
          CapOk (stackOf o), i.e. CapOk with S being o's stack.
-       Caps stored in a trusted stack are not constrained by it.
+       Caps stored in a trusted stack, spill memory, or the system's code
+       are not constrained by it.
 
        What it is for. ThreadOk says the caps a thread holds now satisfy
        CapOk S, S being its stack. But a thread can also load caps from
-       memory, and it can only load from addresses in the caps it holds.
-       By CapOk condition 1, those addresses are in its own stack or
-       are shared. MemOk says whatever it loads from there again
-       satisfies CapOk S. So CapOk S is preserved by loading, and
-       therefore by everything a thread can derive from what it holds
-       (this is the lemma ReachableCap_ok).
+       memory, and it can only load from addresses in the unsealed caps
+       it holds. By CapOk conditions 1 (okAddrs) and 4 (SysSealed), those
+       addresses are in its own stack or are shared addresses outside
+       sysCode. MemOk says whatever it loads from there again satisfies
+       CapOk S. So CapOk S is preserved by loading, and therefore by
+       everything a thread can derive from what it holds (this is the
+       lemma ReachableCap_ok).
 
        The two cases correspond to the two places a thread can load
        from:
-       - Shared memory can be loaded from by every thread. So a cap
-         stored there must satisfy CapOk S for every thread's stack S,
-         which means it has no address in any stack. CapOk noAddrs says
-         that.
+       - Shared memory outside sysCode can be loaded from by every
+         thread. So a cap stored there must satisfy CapOk S for every
+         thread's stack S, which means it has no address in any stack.
+         CapOk noAddrs says that.
        - Thread o's stack can be loaded from only by o. So a cap stored
          there need only satisfy CapOk with S being o's stack.
 
-       The trusted stack is left out because no cap that satisfies
-       CapOk S has an address in a trusted stack, so no thread loads
-       from it. What the system reads from the trusted stack is
-       constrained separately by FrameOk. *)
+       The trusted stack and spill memory are left out because no cap
+       that satisfies CapOk S has an address in them, so no thread loads
+       from them. What the system reads from the trusted stack is
+       constrained separately by FrameOk. The system's code (sysCode) is
+       left out because condition 4 (SysSealed) prevents any thread from
+       holding an unsealed cap with an address in sysCode, so no thread
+       can load from sysCode either; this allows the system to store
+       read-only private kernel caps (e.g. pointing to spill memory or
+       trusted stacks) in sysCode. *)
     Definition MemOk (m : Memory) : Prop :=
       forall ca c b,
         readCap m ca = Some c -> In b (capAddrBytes ca) ->
-        (SharedAddr b -> CapOk noAddrs c) /\
+        (SharedAddr b -> sysCode b = false -> CapOk noAddrs c) /\
           (forall o, In o owns -> stackOf o b = true -> CapOk (stackOf o) c).
 
     (* What it is. FrameOk S f, with S being a thread's stack, says of one
@@ -686,18 +694,20 @@ Section ThreadInvariant.
     Qed.
 
     (* A cap stored in a cell all of whose addresses are in a CapInfo
-       that satisfies InfoOk S, satisfies CapOk S *)
+       that satisfies InfoOk S and lies outside sysCode, satisfies CapOk S *)
     Lemma MemOk_covered o m i ca c :
       0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
-      InfoOk (stackOf o) i -> coversCapAddr i ca -> readCap m ca = Some c ->
+      InfoOk (stackOf o) i ->
+      (forall a, i.(addrs) a = true -> sysCode a = false) ->
+      coversCapAddr i ca -> readCap m ca = Some c ->
       CapOk (stackOf o) c.
     Proof.
-      intros hpos hin hmem hok hcov hrd.
+      intros hpos hin hmem hok hnosys hcov hrd.
       destruct (cell_nonempty ca hpos) as (b & hb).
       destruct (hmem ca c b hrd hb) as [hsh hst].
       destruct (okAddrs _ _ hok b (hcov b hb)) as [e | e].
       - exact (hst o hin e).
-      - exact (CapOk_noAddrs o c hin (hsh e)).
+      - exact (CapOk_noAddrs o c hin (hsh e (hnosys b (hcov b hb)))).
     Qed.
 
     (* Everything data-reachable from Ok caps is Ok *)
@@ -714,7 +724,9 @@ Section ThreadInvariant.
       - exact (CapOk_Restrict _ _ _ yz IHy).
       - destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & ->).
         apply CapOk_attenuateCap.
-        exact (MemOk_covered o m a ca y hpos hin hmem (proj1 IHx) hcov hrd).
+        apply (MemOk_covered o m a ca y hpos hin hmem (proj1 IHx)); [| exact hcov | exact hrd].
+        intros b hb. destruct (sysCode b) eqn:hs; [| reflexivity].
+        exfalso. exact (SysSealed_unsealed cx a b (proj2 IHx) hb hs).
       - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->).
         split; [exact (proj1 IHy) | split].
         + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
@@ -766,31 +778,6 @@ Section ThreadInvariant.
       - apply (PcOk_sentry _ s). exact (ReachableCap_ok o m held0 hpos hin hmem hH _ hr).
     Qed.
 
-    (* Conditions 1, 2, 3 alone are also preserved by reachability. This
-       is used where the program counter may be at an address in the
-       system's code, so that it does not satisfy condition 4. *)
-    Lemma ReachableCap_infoOk o m held0 :
-      0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
-      (forall c, held0 c -> InfoOk (stackOf o) (infoOf c)) ->
-      forall c, ReachableCap m held0 c -> InfoOk (stackOf o) (infoOf c).
-    Proof.
-      intros hpos hin hmem hH c hr.
-      induction hr as [c inPf | y yPf IHy z yz | x xPf IHx y z xyz
-                      | x xPf IHx y yPf IHy z xyz | x xPf IHx y yPf IHy z xyz
-                      | y yPf IHy z yz].
-      - exact (hH c inPf).
-      - unfold Restrict in yz. destruct y as [cu i | k cu i].
-        + destruct yz as (cu' & i' & -> & hle). exact (InfoOk_le _ _ _ hle IHy).
-        + destruct yz as (i' & -> & hle & _). exact (InfoOk_le _ _ _ hle IHy).
-      - destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & ->).
-        pose proof (proj1 (MemOk_covered o m a ca y hpos hin hmem IHx hcov hrd)) as h.
-        destruct y as [cu i | k cu i]; cbn; [| exact h].
-        apply InfoOk_le with (i := i); [apply attenuate_le | exact h].
-      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->). exact IHy.
-      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & ->). exact IHy.
-      - destruct yz as (cy & i & cu & -> & _ & ->). exact IHy.
-    Qed.
-
     (* Every cap in the registers and the program counter satisfies
        conditions 1, 2, 3 *)
     Lemma RegsOk_infoOk S v :
@@ -808,14 +795,26 @@ Section ThreadInvariant.
       intros [hregs [_ hpc]] hu c [hc | hc]; [exact (hpc hu c hc) | exact (hregs c hc)].
     Qed.
 
-    (* An address a thread can reach is in its own stack or is shared *)
+    (* Every cap in heldForExec satisfies CapOk S (whether or not the
+       program counter is in sysCode) *)
+    Lemma RegsOk_forExec S v :
+      RegsOk S v -> forall c, heldForExec v c -> CapOk S c.
+    Proof.
+      intros hregs c hc. unfold heldForExec in hc.
+      destruct (pcInSysCode v.(pcc)) eqn:epc.
+      - exact (proj1 hregs c hc).
+      - exact (RegsOk_user S v hregs epc c hc).
+    Qed.
+
+    (* An address a thread can reach from Ok caps is in its own stack or
+       is shared *)
     Lemma ReachableAddr_ok o m held0 a p :
       0 < CAPSIZE_BYTES -> In o owns -> MemOk m ->
-      (forall c, held0 c -> InfoOk (stackOf o) (infoOf c)) ->
+      (forall c, held0 c -> CapOk (stackOf o) c) ->
       ReachableAddr m held0 a p -> stackOf o a = true \/ SharedAddr a.
     Proof.
       intros hpos hin hmem hH (cu & i & hr & _ & ha).
-      exact (okAddrs _ _ (ReachableCap_infoOk o m held0 hpos hin hmem hH _ hr) a ha).
+      exact (okAddrs _ _ (proj1 (ReachableCap_ok o m held0 hpos hin hmem hH _ hr)) a ha).
     Qed.
   End Owns.
 End ThreadInvariant.

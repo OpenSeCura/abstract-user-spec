@@ -518,6 +518,12 @@ Section Machine.
     | _ => false
     end.
 
+  (* The caps an instruction may read memory through: when the program
+     counter is in sysCode, the instruction does nothing but hand over
+     to the system and does not load through the program counter. *)
+  Definition heldForExec (v : ThreadView) : Cap -> Prop :=
+    if pcInSysCode v.(pcc) then heldNonPccRegs v else heldAllRegs v.
+
   (* Whether the program counter x is an unsealed cap with the System
      permission (ASR). *)
   Definition pcHasSystem (x : CapOrBytes) : bool :=
@@ -886,7 +892,9 @@ Section Machine.
        (ReachableExec) from the caps held before;
      - if the outcome is CompartmentCall r, then r is data-reachable from
        the caps held before;
-     - the instruction reads memory only as the caps held before allow:
+     - the instruction reads memory only as the caps held before allow
+       (heldForExec: when the program counter is in sysCode, only the
+       registers and not the program counter):
        - a byte, only at an address in a reachable unsealed cap that
          has the Load permission;
        - code bytes (the fetch), only through the program counter, if
@@ -937,11 +945,11 @@ Section Machine.
         (forall r, o = inr (CompartmentCall r) ->
                    ReachableCap m (heldAllRegs (viewThread m t)) r) /\
         (forall (rb rt : Addr -> bool) m2,
-            (forall a, ReachableAddr m (heldAllRegs (viewThread m t)) a Perm.Load ->
+            (forall a, ReachableAddr m (heldForExec (viewThread m t)) a Perm.Load ->
                        rb a = true) ->
             (Fetchable (viewThread m t).(pcc) ->
              SubsetB (region (viewThread m t).(pcc)) rb) ->
-            (forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i) ->
+            (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i) ->
                           hasPerm i Perm.Load -> hasPerm i Perm.LoadCap ->
                           SubsetB i.(addrs) rt) ->
             SameBytesTags rb rt m m2 ->

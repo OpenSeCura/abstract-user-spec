@@ -213,12 +213,17 @@ Section ThreadIsolation.
     SameBytesTags r r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
-    apply (exec_same_on_unreachable r g m t g1 m1 t1 _
-             (PcOk_noSystem owns _ _ (proj2 hheld)) hex hal).
-    intros a p ha hra. destruct (hr a ha) as [hns hnsh].
-    destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
-                (RegsOk_infoOk owns _ _ hheld) hra)
-      as [e | e]; [congruence | contradiction].
+    destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
+    - (* the thread had entered the system: memory is unchanged *)
+      destruct (execValid _ _ _ _ _ _ _ (PcOk_noSystem owns _ _ (proj2 hheld)) hex)
+        as (_ & _ & _ & _ & _ & _ & _ & hsys & _).
+      destruct (hsys epc) as (-> & _). split; intros; reflexivity.
+    - apply (exec_same_on_unreachable r g m t g1 m1 t1 _
+               (PcOk_noSystem owns _ _ (proj2 hheld)) hex hal).
+      intros a p ha hra. destruct (hr a ha) as [hns hnsh].
+      destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
+                  (RegsOk_user owns _ _ hheld epc) hra)
+        as [e | e]; [congruence | contradiction].
   Qed.
 
   (* After an instruction the thread's registers and program counter are

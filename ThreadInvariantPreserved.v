@@ -316,7 +316,7 @@ Section ThreadInvariantPreserved.
       pose proof (hcov b hb) as hib.
       assert (hl2' : canBeStored (rights (infoOf d)) l = true) by (destruct d; exact hl2).
       split.
-      + intros hsh.
+      + intros hsh _.
         assert (notouch : forall a, addrs (infoOf d) a = true -> stackOf o a = true -> False).
         { intros a ha hS. pose proof (okLocal _ _ _ dOk a ha hS) as e.
           destruct l.
@@ -349,7 +349,7 @@ Section ThreadInvariantPreserved.
       assert (hbo : ownB o b = true).
       { rewrite (Aligned_ownB owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
       split.
-      + intros [_ hsh]. rewrite (hsh o hin) in hbo. discriminate.
+      + intros [_ hsh] _. rewrite (hsh o hin) in hbo. discriminate.
       + intros o' hin' hst.
         assert (o' = o) by exact (same_owner pre o post o' b hown hn hin' hbo hst). subst o'.
         destruct (hstores ca d hrd) as [hsame | [(a & ha & hpa) | [hheld _]]].
@@ -422,9 +422,12 @@ Section ThreadInvariantPreserved.
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct (entryLocal _ layoutOk m _ comp e hre)
         as ((ca1 & hcov1 & hrd1) & (ca2 & hcov2 & hrd2)).
-      pose proof (MemOk_covered owns o m _ ca1 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hcov1 hrd1)
+      assert (hnosys_ref : forall a, ri.(addrs) a = true -> sysCode a = false).
+      { intros a ha. destruct (sysCode a) eqn:hs; [| reflexivity].
+        exfalso. exact (SysSealed_data exportKey rcu ri a (proj2 href) ha hs). }
+      pose proof (MemOk_covered owns o m _ ca1 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hnosys_ref hcov1 hrd1)
         as hcode.
-      pose proof (MemOk_covered owns o m _ ca2 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hcov2 hrd2)
+      pose proof (MemOk_covered owns o m _ ca2 _ (capsizePos _ layoutOk) hin hmem (proj1 href) hnosys_ref hcov2 hrd2)
         as hglob.
       destruct (CalleeStack_ok _ _ _ hsp hcs) as [hsp' hsub].
       split.
@@ -493,13 +496,16 @@ Section ThreadInvariantPreserved.
       destruct hview as (_ & hsv & _).
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct hstk as [hspeq _].
-      pose proof (proj1 (hsp _ hspeq)) as iOk.
+      pose proof (hsp _ hspeq) as [iOk iSys].
+      assert (hnosys_i : forall a, i.(addrs) a = true -> sysCode a = false).
+      { intros a ha. destruct (sysCode a) eqn:hs; [| reflexivity].
+        exfalso. exact (SysSealed_unsealed cu i a iSys ha hs). }
       assert (hctx : forall x,
                  In (inl x) (regList ctx.(faultRegs)) ->
                  CapOk (stackOf o) x).
       { intros x hx.
         destruct (contextLocal _ layoutOk m _ _ ctx hrc x hx) as (ca & hcov & hrd).
-        exact (MemOk_covered owns o m _ ca x (capsizePos _ layoutOk) hin hmem iOk hcov hrd). }
+        exact (MemOk_covered owns o m _ ca x (capsizePos _ layoutOk) hin hmem iOk hnosys_i hcov hrd). }
       destruct hf as (hsaved & hcode & hglob & hsub).
       destruct hregs as (hregSv & hregAr & hregSc).
       split.
@@ -665,7 +671,7 @@ Section ThreadInvariantPreserved.
              nothing about the cap in it *)
           rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)) in hsa.
           split.
-          -- intros [hns _]. rewrite hns in hsa. discriminate.
+          -- intros [hns _] _. rewrite hns in hsa. discriminate.
           -- intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsa hin hst).
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).

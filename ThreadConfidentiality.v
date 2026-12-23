@@ -199,13 +199,13 @@ Section ThreadConfidentiality.
      What it is for. It is the memory a step of the thread may depend
      on (thread_confidentiality_reachable). *)
   Definition ContainsReadable (rb rt : Addr -> bool) (m : Memory) (t : Thread) : Prop :=
-    (forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i) ->
+    (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i) ->
                   hasPerm i Perm.Load -> SubsetB i.(addrs) rb) /\
       (Fetchable (viewThread m t).(pcc) ->
        SubsetB (region (viewThread m t).(pcc)) rb) /\
-      (forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i) ->
+      (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i) ->
                     hasPerm i Perm.Load -> hasPerm i Perm.LoadCap -> SubsetB i.(addrs) rt) /\
-      (forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Sealed (inr exportKey) cu i) ->
+      (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Sealed (inr exportKey) cu i) ->
                     SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) /\
       (SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt).
 
@@ -238,12 +238,15 @@ Section ThreadConfidentiality.
         SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt.
   Proof.
     intros hnosys (hload & _ & htag & _ & hts) hex.
-    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr & _ & _ & hregs & _).
+    destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr & _ & _ & hregs & _ & _ & _ & hsys & _).
     split.
     - unfold trustedStackRegion in *. rewrite hsr. exact hts.
     - intros cu i (e & _ & hl & hlc & _).
-      assert (hr : ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i)).
-      { apply hregs. unfold heldNonPccRegs, regList, savedList. rewrite e. left. reflexivity. }
+      assert (hr : ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i)).
+      { unfold heldForExec. destruct (pcInSysCode (viewThread m t).(pcc)) eqn:epc.
+        - destruct (hsys eq_refl) as (-> & -> & _).
+          apply Refl. unfold heldNonPccRegs, regList, savedList. rewrite e. left. reflexivity.
+        - apply hregs. unfold heldNonPccRegs, regList, savedList. rewrite e. left. reflexivity. }
       split; [exact (hload cu i hr hl) | exact (htag cu i hr hl hlc)].
   Qed.
 
@@ -415,9 +418,12 @@ Section ThreadConfidentiality.
       destruct (after_exec_readable rb rt g mA t g1 m1 t1 _ hnosys hreach hex) as (hts1 & hsp1).
       destruct (hsysread rb rt n1 hts1 hsp1) as (n' & hsysB & hsn'); [| exact hs1 |].
       { intros cu i ->.
-        destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & _ & _ & _ & hcall & _).
+        destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (_ & _ & _ & _ & _ & hcall & _ & hsyse & _).
         destruct hreach as (_ & _ & _ & hent & _).
-        exact (hent cu i (hcall _ eq_refl)). }
+        apply (hent cu i). unfold heldForExec.
+        destruct (pcInSysCode (viewThread mA t).(pcc)) eqn:epc.
+        - exact (proj2 (proj2 (proj2 (hsyse eq_refl))) _ eq_refl).
+        - exact (hcall _ eq_refl). }
       exists n'. split; [| exact hsn'].
       exact (StepSystem g mB t g1 n1 t1 out g' n' t' hexB hsysB).
   Qed.
@@ -487,20 +493,23 @@ Section ThreadConfidentiality.
     ContainsReadable (visibleTo o) (visibleTo o) mA t.
   Proof.
     intros hown hin hmem hok.
-    assert (hvis : forall c, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
-                             SubsetB (infoOf c).(addrs) (visibleTo o)).
-    { intros c hr a ha.
-      pose proof (ReachableCap_infoOk owns o mA _ (capsizePos _ layoutOk) hin hmem
-                    (RegsOk_infoOk owns _ _ (proj1 (proj2 hok))) c hr) as hcok.
-      destruct (okAddrs _ _ _ hcok a ha) as [h | h].
+    assert (hinfo : forall i, InfoOk owns (stackOf o) i -> SubsetB i.(addrs) (visibleTo o)).
+    { intros i hi a ha.
+      destruct (okAddrs _ _ _ hi a ha) as [h | h].
       - apply own_visible. unfold ownB. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }
+    assert (hvis : forall c, ReachableCap mA (heldForExec (viewThread mA t)) c ->
+                             SubsetB (infoOf c).(addrs) (visibleTo o)).
+    { intros c hr. apply hinfo.
+      exact (proj1 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem
+                      (RegsOk_forExec owns _ _ (proj1 (proj2 hok))) c hr)). }
     assert (hts : SubsetB (trustedStackRegion t) (visibleTo o)).
     { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
       apply own_visible. apply trustedStack_sub. exact ha. }
     split; [| split; [| split; [| split]]].
     - intros cu i hr _. exact (hvis _ hr).
-    - intros (cu & i & e & _). rewrite e. apply (hvis (Unsealed cu i)). apply Refl. left. exact e.
+    - intros (cu & i & e & _). rewrite e. apply hinfo.
+      exact (proj1 (proj2 (proj1 (proj2 hok))) (Unsealed cu i) e).
     - intros cu i hr _ _. exact (hvis _ hr).
     - intros cu i hr. split; exact (hvis _ hr).
     - split; exact hts.
@@ -524,8 +533,8 @@ Section ThreadConfidentiality.
      It follows from thread_confidentiality_reachable with rb and rt both
      visibleTo o.
      MemOk and ThreadOk are used for one thing: every address in every cap
-     the thread can reach is in the thread's stack or is shared
-     (ReachableCap_infoOk), so it is visible to the thread.
+     the thread can reach via heldForExec is in the thread's stack or is
+     shared (ReachableCap_ok), so it is visible to the thread.
 
      What it is for. It is the confidentiality property: a thread's step
      does not depend on what is at the hidden addresses. So the thread

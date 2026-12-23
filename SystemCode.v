@@ -134,6 +134,7 @@ Section SystemCode.
     apply (thread_confidentiality_reachable owns layoutOk execValid sysValid
              (visibleExceptSysCode o) (visibleExceptSysCode o)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
+    unfold ContainsReadable, heldForExec. rewrite hpc.
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
