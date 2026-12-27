@@ -656,9 +656,31 @@ Section Machine.
          faults := S f.(faults);
          handling := true |}.
 
-    (* The faulting stack pointer is a stack cap with room for a FaultContext *)
+    (* The system can spill a FaultContext at the faulting stack pointer cu:
+       cu is a stack cap, and the three conditions below hold.
+
+       Conditions 2 and 3 together say that cu is within the stack. For a
+       stack at addresses 0x1000 to 0x1FFF:
+
+         stack extends as     addresses decrease   addresses increase
+         stackExtend x y      y < x                y >= x
+         condition 2          cu <= 0x2000         cu >= 0x1000
+         condition 3          cu > 0x1000          cu <= 0x1FFF *)
     Definition StackOk : Prop :=
       exists cu i, StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i /\
+                     (* 1. cu is cap-aligned: no cell has addresses on both
+                        sides of cu *)
+                     (forall a b, toCapAddr a = toCapAddr b ->
+                                  stackExtend cu a = stackExtend cu b) /\
+                     (* 2. cu is not beyond the end where the stack starts.
+                        If it were, there would be an address a between cu
+                        and the stack: on the extendable side of cu, but not
+                        of the stack's addresses b *)
+                     (forall a, stackExtend cu a = true -> i.(addrs) a = false ->
+                                forall b, i.(addrs) b = true -> stackExtend b a = true) /\
+                     (* 3. the stack has room for the context on the
+                        extendable side of cu. So cu is not beyond the end
+                        the stack extends towards *)
                      HasRoom (stackExtendRegion cu i) contextSize.
 
     (* Why SysFaultStackful does not require CalleeStack, and why

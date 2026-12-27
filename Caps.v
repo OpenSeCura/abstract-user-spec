@@ -103,7 +103,8 @@ Class MachineParams := {
 
     (* The cap-aligned memory region a byte lies in *)
     toCapAddr : Addr -> CapAddr;
-    (* The byte addresses of that region, in order *)
+    (* The byte addresses of that region, in the order in which decode
+       (CapDecode below) expects their bytes *)
     capAddrBytes : CapAddr -> list Addr;
     capAddrBytes_spec : forall a ca, In a (capAddrBytes ca) <-> toCapAddr a = ca;
     capAddrBytes_len : forall ca, length (capAddrBytes ca) = CAPSIZE_BYTES;
