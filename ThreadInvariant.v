@@ -82,7 +82,7 @@ Section ThreadInvariant.
 
      What it is for. OwnsOk requires it of every thread's stack and
      trusted stack. The reason is given there. *)
-  Definition Aligned (r : Addr -> bool) : Prop :=
+  Definition WholeCells (r : Addr -> bool) : Prop :=
     forall a b, toCapAddr a = toCapAddr b -> r a = r b.
 
   Section Owns.
@@ -341,7 +341,7 @@ Section ThreadInvariant.
 
     (* What it is. It is about owns alone, not the state:
        1. Each thread's stack is made of whole cells, and so is its
-          trusted stack (Aligned).
+          trusted stack (WholeCells).
        2. For each thread, no address is in both its stack and its
           trusted stack.
        3. For two entries at different positions in owns, no address is
@@ -369,7 +369,7 @@ Section ThreadInvariant.
        ruled out (unless it has no addresses). *)
     Definition OwnsOk : Prop :=
       (forall o, In o owns ->
-                 Aligned (stackOf o) /\ Aligned (trustedStackOf o) /\
+                 WholeCells (stackOf o) /\ WholeCells (trustedStackOf o) /\
                    forall a, stackOf o a = true -> trustedStackOf o a = true -> False) /\
         (forall pre o post,
             owns = pre ++ o :: post ->
@@ -442,7 +442,7 @@ Section ThreadInvariant.
            for a thread's step: writing one byte clears the tag of its
            whole cell, so a cell partly in the system's code could lose
            its tag by a write to its other part. *)
-        sysCodeWhole : Aligned sysCode;
+        sysCodeWhole : WholeCells sysCode;
         sysCodeNotDevice : forall a, sysCode a = true -> deviceMem a = true -> False;
 
         (* What it is. Every address of the device registers is shared.
@@ -470,7 +470,7 @@ Section ThreadInvariant.
              need to say anything about it. Whole cells are needed
              here: a cell partly in spill memory and partly in shared
              memory could be loaded by a thread. *)
-        spillWhole : Aligned spillMem;
+        spillWhole : WholeCells spillMem;
         spillNotStack : forall a o, spillMem a = true -> In o owns -> stackOf o a = true -> False;
 
         (* What it is. Read-only memory is shared, is made of whole
@@ -485,7 +485,7 @@ Section ThreadInvariant.
            this assumption none of those is read-only. Whole cells are
            needed as for the system's code. *)
         readOnlyShared : forall a, readOnlyMem a = true -> SharedAddr a;
-        readOnlyWhole : Aligned readOnlyMem;
+        readOnlyWhole : WholeCells readOnlyMem;
         readOnlyNotDevice : forall a, readOnlyMem a = true -> deviceMem a = true -> False;
 
         (* What it is. If readEntry on reference r returns header comp,

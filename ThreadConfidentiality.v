@@ -92,14 +92,14 @@ Section ThreadConfidentiality.
     - intros [h1 h2]. split; [exact h1 |]. intros o hin. apply negb_true_iff. exact (h2 o hin).
   Qed.
 
-  Lemma Aligned_sharedBool : OwnsOk owns -> Aligned sharedBool.
+  Lemma WholeCells_sharedBool : OwnsOk owns -> WholeCells sharedBool.
   Proof.
     intros hown a b hab. apply eq_true_iff_eq. rewrite !sharedBool_spec. unfold SharedAddr.
     rewrite (spillWhole _ layoutOk a b hab). split.
     - intros [h1 h2]. split; [exact h1 |]. intros o hin.
-      rewrite <- (Aligned_ownB owns o hown hin a b hab). exact (h2 o hin).
+      rewrite <- (WholeCells_ownB owns o hown hin a b hab). exact (h2 o hin).
     - intros [h1 h2]. split; [exact h1 |]. intros o hin.
-      rewrite (Aligned_ownB owns o hown hin a b hab). exact (h2 o hin).
+      rewrite (WholeCells_ownB owns o hown hin a b hab). exact (h2 o hin).
   Qed.
 
   Lemma sharedBool_not_own o a : In o owns -> sharedBool a = true -> ownB o a = false.

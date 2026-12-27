@@ -118,7 +118,7 @@ Section ThreadIsolation.
   Qed.
 
   Lemma SameOutside_SameOn r r2 m m' :
-    SameOutside m m' r -> Aligned r2 -> (forall a, r2 a = true -> r a = false) ->
+    SameOutside m m' r -> WholeCells r2 -> (forall a, r2 a = true -> r a = false) ->
     SameBytesTags r2 r2 m m'.
   Proof.
     intros [hb ht] hal hdis. split.
@@ -144,7 +144,7 @@ Section ThreadIsolation.
     unfold stackExtendRegion. intros h. apply andb_true_iff in h. apply h.
   Qed.
 
-  Lemma Aligned_ownB o : OwnsOk owns -> In o owns -> Aligned (ownB o).
+  Lemma WholeCells_ownB o : OwnsOk owns -> In o owns -> WholeCells (ownB o).
   Proof.
     intros [hown _] hin a b hab. destruct (hown o hin) as (hs & hp & _).
     unfold ownB. rewrite (hs a b hab), (hp a b hab). reflexivity.
@@ -184,7 +184,7 @@ Section ThreadIsolation.
   Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
     (pcInSysCode (viewThread m t).(pcc) = false ->
      pcHasSystem (viewThread m t).(pcc) = false) ->
-    exec g m t = (g1, m1, t1, out) -> Aligned r ->
+    exec g m t = (g1, m1, t1, out) -> WholeCells r ->
     (forall a, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a Perm.Store -> False) ->
     SameBytesTags r r m m1.
   Proof.
@@ -209,7 +209,7 @@ Section ThreadIsolation.
      thread's stack and belongs to some thread *)
   Lemma exec_same_on o r g m t g1 m1 t1 out :
     In o owns -> MemOk owns m -> ThreadOk owns o t m -> exec g m t = (g1, m1, t1, out) ->
-    Aligned r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
+    WholeCells r -> (forall a, r a = true -> stackOf o a = false /\ ~ SharedAddr owns a) ->
     SameBytesTags r r m m1.
   Proof.
     intros hin hmem (_ & hheld & _) hex hal hr.
@@ -372,13 +372,13 @@ Section ThreadIsolation.
     { intros a ha. exact (other_not_stack pre o post ok a hown hsplit hk ha). }
     destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hsysf].
     2: destruct (sysValid _ _ _ _ _ _ _ hsysf) as (hsr & hsys & hsysread).
-    - exact (exec_same_on o _ g m t g' m' t' _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+    - exact (exec_same_on o _ g m t g' m' t' _ hin hmem hok hex (WholeCells_ownB ok hown hink) hother).
     - apply SameBytesTags_trans with (m2 := m1).
-      + exact (exec_same_on o _ g m t g1 m1 t1 _ hin hmem hok hex (Aligned_ownB ok hown hink) hother).
+      + exact (exec_same_on o _ g m t g1 m1 t1 _ hin hmem hok hex (WholeCells_ownB ok hown hink) hother).
       + pose proof (exec_ThreadOk o g m t g1 m1 t1 _ hown hin hmem hok hex) as hok1.
         apply (SameOutside_SameOn (ownB o)).
         * exact (sys_same_outside o t1 m1 m' _ out hok1 hsys).
-        * exact (Aligned_ownB ok hown hink).
+        * exact (WholeCells_ownB ok hown hink).
         * destruct hown as [_ hdis]. intros a ha.
           destruct (ownB o a) eqn:e; [|reflexivity].
           destruct (hdis pre o post hsplit ok hk a e ha).
@@ -387,7 +387,7 @@ Section ThreadIsolation.
   (* A memory update made with the caps held changes nothing in a region
      that is not reachable with Store *)
   Lemma update_same_on_unreachable r m held m1 :
-    ValidMemUpdate m held m1 -> Aligned r ->
+    ValidMemUpdate m held m1 -> WholeCells r ->
     (forall a, r a = true -> ReachableAddr m held a Perm.Store -> False) ->
     SameBytesTags r r m m1.
   Proof.
@@ -409,7 +409,7 @@ Section ThreadIsolation.
   (* An external step changes nothing in a region that is outside spill
      memory and is either not shared or in the system's code *)
   Lemma external_same_region s s' r :
-    MemOk owns s.(mem) -> StepExternal s s' -> Aligned r ->
+    MemOk owns s.(mem) -> StepExternal s s' -> WholeCells r ->
     (forall a, r a = true -> spillMem a = false) ->
     (forall a, r a = true -> SharedAddr owns a -> sysCode a = false -> False) ->
     SameBytesTags r r s.(mem) s'.(mem).
@@ -506,7 +506,7 @@ Section ThreadIsolation.
     SameBytesTags (ownB o) (ownB o) s.(mem) s'.(mem).
   Proof.
     intros hown hmem hin hext.
-    apply (external_same_region s s' (ownB o) hmem hext (Aligned_ownB o hown hin)).
+    apply (external_same_region s s' (ownB o) hmem hext (WholeCells_ownB o hown hin)).
     - intros a ha. destruct (spillMem a) eqn:hs; [| reflexivity].
       unfold ownB, trustedStackOf in ha.
       destruct (stackOf o a) eqn:est; [destruct (spillNotStack _ layoutOk a o hs hin est) |].

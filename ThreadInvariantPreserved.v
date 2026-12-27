@@ -353,7 +353,7 @@ Section ThreadInvariantPreserved.
     destruct (existsb (ownB o) (capAddrBytes ca)) eqn:ex.
     - apply existsb_exists in ex. destruct ex as (a0 & ha0 & hown0).
       assert (hbo : ownB o b = true).
-      { rewrite (Aligned_ownB owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
+      { rewrite (WholeCells_ownB owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
       split.
       + intros [_ hsh] _. rewrite (hsh o hin) in hbo. discriminate.
       + intros o' hin' hst.
