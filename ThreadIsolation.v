@@ -180,12 +180,12 @@ Section ThreadIsolation.
   (* ---------------------------------------------------------------- *)
 
   (* An instruction changes nothing in a region made of whole cells, no
-     address of which the thread can reach *)
+     address of which the thread can reach with Store *)
   Lemma exec_same_on_unreachable r g m t g1 m1 t1 out :
     (pcInSysCode (viewThread m t).(pcc) = false ->
      pcHasSystem (viewThread m t).(pcc) = false) ->
     exec g m t = (g1, m1, t1, out) -> Aligned r ->
-    (forall a p, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a p -> False) ->
+    (forall a, r a = true -> ReachableAddr m (heldAllRegs (viewThread m t)) a Perm.Store -> False) ->
     SameBytesTags r r m m1.
   Proof.
     intros hnosys hex hal noReach.
@@ -198,10 +198,10 @@ Section ThreadIsolation.
         destruct (hcap ca _ hrd) as [[ht _] | (_ & cu & i & hri & hst)].
         * rewrite ht. exact e1.
         * exfalso. destruct hst as (hs & _ & hcov & _).
-          apply (noReach b Perm.Store hrb). exists cu, i. auto.
+          apply (noReach b hrb). exists cu, i. auto.
       + destruct (readTag m ca) eqn:e0; [|reflexivity].
         destruct (htag ca e0) as [e | (a & ha & hra)]; [congruence |].
-        exfalso. apply (noReach a Perm.Store); [|exact hra].
+        exfalso. apply (noReach a); [|exact hra].
         rewrite (hal a b (same_cell ca a b ha hb)). exact hrb.
   Qed.
 
@@ -220,8 +220,8 @@ Section ThreadIsolation.
       destruct (hsys epc) as (-> & _). split; intros; reflexivity.
     - apply (exec_same_on_unreachable r g m t g1 m1 t1 _
                (PcOk_noSystem owns _ _ (proj2 hheld)) hex hal).
-      intros a p ha hra. destruct (hr a ha) as [hns hnsh].
-      destruct (ReachableAddr_ok owns o m _ a p (capsizePos _ layoutOk) hin hmem
+      intros a ha hra. destruct (hr a ha) as [hns hnsh].
+      destruct (ReachableAddr_ok owns o m _ a _ (capsizePos _ layoutOk) hin hmem
                   (RegsOk_user owns _ _ hheld epc) hra)
         as [e | e]; [congruence | contradiction].
   Qed.
@@ -278,7 +278,7 @@ Section ThreadIsolation.
     intros (_ & [hheld _] & _) (hsp & hsl & _).
     assert (hok : CapOk owns (stackOf o) (Unsealed cu i)).
     { apply hheld. unfold heldNonPccRegs, regList, savedList. rewrite hsp. left. reflexivity. }
-    exact (okStoreLocal _ _ _ (proj1 hok) hsl).
+    exact (okStoreLocal _ _ _ (proj1 (hok eq_refl)) hsl).
   Qed.
 
   Lemma sys_return_outside o t m trustedStackMem m' v' forced :
@@ -385,10 +385,10 @@ Section ThreadIsolation.
   Qed.
 
   (* A memory update made with the caps held changes nothing in a region
-     that is not reachable *)
+     that is not reachable with Store *)
   Lemma update_same_on_unreachable r m held m1 :
     ValidMemUpdate m held m1 -> Aligned r ->
-    (forall a p, r a = true -> ReachableAddr m held a p -> False) ->
+    (forall a, r a = true -> ReachableAddr m held a Perm.Store -> False) ->
     SameBytesTags r r m m1.
   Proof.
     intros (hcap & hdata & htag) hal noReach. split.
@@ -399,10 +399,10 @@ Section ThreadIsolation.
         destruct (hcap ca _ hrd) as [[ht _] | (_ & cu & i & hri & hst)].
         * rewrite ht. exact e1.
         * exfalso. destruct hst as (hs & _ & hcov & _).
-          apply (noReach b Perm.Store hrb). exists cu, i. auto.
+          apply (noReach b hrb). exists cu, i. auto.
       + destruct (readTag m ca) eqn:e0; [|reflexivity].
         destruct (htag ca e0) as [e | (a & ha & hra)]; [congruence |].
-        exfalso. apply (noReach a Perm.Store); [|exact hra].
+        exfalso. apply (noReach a); [|exact hra].
         rewrite (hal a b (same_cell ca a b ha hb)). exact hrb.
   Qed.
 
@@ -418,7 +418,7 @@ Section ThreadIsolation.
     destruct (extValid _ _ _ _ _ hext) as ((m1 & m2 & hupd & (hdev & _) & hsp) & _).
     apply (SameBytesTags_trans r _ m1); [| apply (SameBytesTags_trans r _ m2)].
     - apply (update_same_on_unreachable r _ _ _ hupd hal).
-      intros a p ha (cu & i & hreach & _ & hia).
+      intros a ha (cu & i & hreach & _ & hia).
       destruct (extReachable_addr owns _ cu i a layoutOk hmem hreach hia) as [h1 h2].
       exact (hr a ha h1 h2).
     - apply (SameOutside_SameOn deviceMem r m1 m2 hdev hal).
@@ -488,7 +488,7 @@ Section ThreadIsolation.
     - destruct hl as (cx & a & ca & -> & hl & hlc & hcov & hrd & ->).
       destruct (cell_nonempty ca (capsizePos _ layoutOk)) as (b & hb).
       assert (hsb : spillMem b = false).
-      { destruct (okAddrs _ _ _ (proj1 (hok _ ihx)) b (hcov b hb)) as [hst | hsh]; [| exact (proj1 hsh)].
+      { destruct (okAddrs _ _ _ (proj1 (hok _ ihx eq_refl)) b (hcov b hb)) as [hst | hsh]; [| exact (proj1 hsh)].
         destruct (spillMem b) eqn:es; [| reflexivity].
         destruct (spillNotStack _ layoutOk b o es hin hst). }
       destruct (external_caps _ _ _ _ _ ca y b hext hrd hb hsb) as [hsame | [hreach _]].

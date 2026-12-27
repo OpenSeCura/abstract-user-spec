@@ -43,6 +43,7 @@ of thread isolation, confidentiality and noninterference.
   invariant preserved ([ThreadInvariantPreserved.v](ThreadInvariantPreserved.v)).
 - Thread confidentiality and noninterference ([ThreadConfidentiality.v](ThreadConfidentiality.v)).
 - System code is never changed or read ([SystemCode.v](SystemCode.v)).
+- Read-only memory is never changed ([ReadOnly.v](ReadOnly.v)).
 - Compartment call/return pass only the intended caps ([CompartmentCall.v](CompartmentCall.v)).
 
 ## Use of AI

@@ -186,7 +186,7 @@ Section ThreadInvariantPreserved.
 
     Lemma stack_cap_ok sp cu i : ValOk S sp -> StackCap sp cu i -> SubsetB i.(addrs) S.
     Proof.
-      intros hok (hsp & hsl & _). exact (okStoreLocal _ _ _ (proj1 (hok _ hsp)) hsl).
+      intros hok (hsp & hsl & _). exact (okStoreLocal _ _ _ (proj1 (hok _ hsp eq_refl)) hsl).
     Qed.
 
     Lemma CalleeStack_ok sp sp' :
@@ -244,11 +244,13 @@ Section ThreadInvariantPreserved.
 
   Lemma IsRetToken_ok o x : In o owns -> IsRetToken x -> ValOk (stackOf o) x.
   Proof.
-    intros hin (cu & i & -> & hcu & hsub & hnl). apply ValOk_inl. split.
+    intros hin (cu & i & -> & hcu & hsub & hnl & hns & hnu). apply ValOk_inl. intros _. split.
     - apply (InfoOk_noAddrs owns o i hin). constructor.
       + intros a ha. right. exact (sysCodeShared _ layoutOk a (hsub a ha)).
       + intros a _ e. discriminate e.
       + intros h. rewrite hnl in h. discriminate.
+      + intros _ _ _ hs. exact (hns hs).
+      + exact hnu.
     - split; [intros a _ _; exists RetSentry, cu, i; split; [reflexivity | exact hcu]
              | intros _; exists RetSentry, cu, i; split; [reflexivity | exact hcu]].
   Qed.
@@ -309,9 +311,11 @@ Section ThreadInvariantPreserved.
     intros ca d b hrd hb.
     destruct (hcap ca d hrd) as [hsame | (hreach & cu & i & hri & hs & hsc & hcov & l & hl1 & hl2)].
     - rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca d b hrd hb).
-    - pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld d hreach)
+    - destruct (isHandle d) eqn:hh.
+      { split; [intros _ _ h | intros ? _ _ h]; congruence. }
+      pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld d hreach hh)
         as [dOk dSys].
-      pose proof (proj1 (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld _ hri))
+      pose proof (proj1 (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hheld _ hri eq_refl))
         as iOk.
       pose proof (hcov b hb) as hib.
       assert (hl2' : canBeStored (rights (infoOf d)) l = true) by (destruct d; exact hl2).
@@ -323,15 +327,17 @@ Section ThreadInvariantPreserved.
           - pose proof (okStoreLocal _ _ _ iOk hl1 b hib) as hSb.
             pose proof (proj2 hsh o hin) as hsh'. unfold ownB in hsh'. rewrite hSb in hsh'. discriminate.
           - congruence. }
-        split; [| exact dSys]. constructor.
+        intros _. split; [| exact dSys]. constructor.
         * intros a ha. destruct (okAddrs _ _ _ dOk a ha) as [e | e]; [exfalso; eauto | right; exact e].
         * intros a ha e. discriminate e.
         * intros h a ha. exfalso. exact (notouch a ha (okStoreLocal _ _ _ dOk h a ha)).
+        * exact (okReadOnly _ _ _ dOk).
+        * exact (okSystemKey _ _ _ dOk).
       + intros o' hin' hst. destruct (okAddrs _ _ _ iOk b hib) as [e | e].
         * assert (o' = o).
           { apply (same_owner pre o post o' b hown hn hin'); [|exact hst].
             unfold ownB. rewrite e. reflexivity. }
-          subst o'. exact (conj dOk dSys).
+          subst o'. exact (fun _ => conj dOk dSys).
         * exfalso. pose proof (proj2 e o' hin') as e'. unfold ownB in e'. rewrite hst in e'. discriminate.
   Qed.
 
@@ -422,6 +428,7 @@ Section ThreadInvariantPreserved.
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct (entryLocal _ layoutOk m _ comp e hre)
         as ((ca1 & hcov1 & hrd1) & (ca2 & hcov2 & hrd2)).
+      specialize (href systemKeyNotExport).
       assert (hnosys_ref : forall a, ri.(addrs) a = true -> sysCode a = false).
       { intros a ha. destruct (sysCode a) eqn:hs; [| reflexivity].
         exfalso. exact (SysSealed_data exportKey rcu ri a (proj2 href) ha hs). }
@@ -496,7 +503,7 @@ Section ThreadInvariantPreserved.
       destruct hview as (_ & hsv & _).
       destruct (savedList_inv _ _ hsv) as (hsp & _).
       destruct hstk as [hspeq _].
-      pose proof (hsp _ hspeq) as [iOk iSys].
+      pose proof (hsp _ hspeq eq_refl) as [iOk iSys].
       assert (hnosys_i : forall a, i.(addrs) a = true -> sysCode a = false).
       { intros a ha. destruct (sysCode a) eqn:hs; [| reflexivity].
         exfalso. exact (SysSealed_unsealed cu i a iSys ha hs). }

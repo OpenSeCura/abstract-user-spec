@@ -20,4 +20,5 @@ ThreadIsolation.v
 ThreadInvariantPreserved.v
 ThreadConfidentiality.v
 SystemCode.v
+ReadOnly.v
 CompartmentCall.v

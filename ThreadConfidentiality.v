@@ -498,20 +498,20 @@ Section ThreadConfidentiality.
       destruct (okAddrs _ _ _ hi a ha) as [h | h].
       - apply own_visible. unfold ownB. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }
-    assert (hvis : forall c, ReachableCap mA (heldForExec (viewThread mA t)) c ->
+    assert (hvis : forall c, ReachableCap mA (heldForExec (viewThread mA t)) c -> isHandle c = false ->
                              SubsetB (infoOf c).(addrs) (visibleTo o)).
-    { intros c hr. apply hinfo.
+    { intros c hr hh. apply hinfo.
       exact (proj1 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem
-                      (RegsOk_forExec owns _ _ (proj1 (proj2 hok))) c hr)). }
+                      (RegsOk_forExec owns _ _ (proj1 (proj2 hok))) c hr hh)). }
     assert (hts : SubsetB (trustedStackRegion t) (visibleTo o)).
     { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
       apply own_visible. apply trustedStack_sub. exact ha. }
     split; [| split; [| split; [| split]]].
-    - intros cu i hr _. exact (hvis _ hr).
+    - intros cu i hr _. exact (hvis _ hr eq_refl).
     - intros (cu & i & e & _). rewrite e. apply hinfo.
-      exact (proj1 (proj2 (proj1 (proj2 hok))) (Unsealed cu i) e).
-    - intros cu i hr _ _. exact (hvis _ hr).
-    - intros cu i hr. split; exact (hvis _ hr).
+      exact (proj1 (proj2 (proj1 (proj2 hok))) (Unsealed cu i) e eq_refl).
+    - intros cu i hr _ _. exact (hvis _ hr eq_refl).
+    - intros cu i hr. split; exact (hvis _ hr systemKeyNotExport).
     - split; exact hts.
   Qed.
 

@@ -63,6 +63,16 @@ Class SystemParams `{CapDecode} := {
     (* Seals references to export-table entries; only the system unseals it *)
     exportKey : DataKey;
 
+    (* Keys that only the system can seal or unseal with: no thread has a
+       cap that can do either (CapOk condition 5 in ThreadInvariant.v). A
+       cap sealed with one is a handle, for example to a trusted stack.
+       Threads can hold it, store it and pass it on, but not open it. The
+       export key is not one of them: the caps sealed with it are the
+       references a thread makes compartment calls with, and what is
+       inside them must satisfy CapOk. *)
+    systemKey : DataKey -> bool;
+    systemKeyNotExport : systemKey exportKey = false;
+
     (* Maximum number of faults handled in one compartment call *)
     maxFaults : nat;
 
@@ -104,7 +114,7 @@ Class SystemParams `{CapDecode} := {
        address in the cap the return address seals is in sysCode.
 
        A thread never has an unsealed cap with an address in sysCode
-       (CapOk condition 4 in ThreadInvariant.v). It may have sentries
+       (CapOk condition 6 in ThreadInvariant.v). It may have sentries
        into it: the return address above, and in an implementation the
        sentry it jumps to in order to make a compartment call. When the
        program counter is at an address in sysCode, the thread has
@@ -135,7 +145,13 @@ Class SystemParams `{CapDecode} := {
          below).
        The spec does not say which part is which thread's, nor what is
        stored there. *)
-    spillMem : Addr -> bool
+    spillMem : Addr -> bool;
+
+    (* Memory that never changes (ReadOnly.v), for example code that
+       threads and the interrupt handler share. Threads may read and
+       execute it, but no thread has a cap with Store to it (CapOk
+       condition 4 in ThreadInvariant.v). *)
+    readOnlyMem : Addr -> bool
   }.
 
 Section Machine.
@@ -506,7 +522,11 @@ Section Machine.
         (* every address in it is in the system's code *)
         SubsetB i.(addrs) sysCode /\
         (* which, not being a stack, cannot hold Local caps *)
-        i.(rights).(canStore) Label.Local = false.
+        i.(rights).(canStore) Label.Local = false /\
+        (* it does not have the Store permission *)
+        ~ hasPerm i Perm.Store /\
+        (* it has no system key *)
+        (forall k, systemKey k = true -> i.(unsealK) k = false /\ i.(sealK) (SealData k) = false).
 
   (* The program counter x is at an address in the system's code: x is
      an unsealed cap whose cursor is in sysCode. The thread has then

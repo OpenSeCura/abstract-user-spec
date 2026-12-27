@@ -57,14 +57,14 @@ Section SystemCode.
       destruct (execValid _ _ _ _ _ _ _ (PcOk_noSystem owns _ _ (proj2 hregs)) hex)
         as (_ & _ & _ & _ & _ & _ & _ & hsys & _).
       destruct (hsys epc) as (-> & _). apply SameBytesTags_refl.
-    - (* otherwise every cap the thread can reach satisfies condition 4,
+    - (* otherwise every cap the thread can reach satisfies condition 6,
          so no unsealed one has an address in the system's code *)
       apply (exec_same_on_unreachable execValid sysCode g m t g1 m1 t1 _
                (PcOk_noSystem owns _ _ (proj2 hregs)) hex
                (sysCodeWhole _ layoutOk)).
-      intros a p ha (cu & i & hr & _ & hia).
+      intros a ha (cu & i & hr & _ & hia).
       pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem
-                    (RegsOk_user owns _ _ hregs epc) _ hr) as [_ hsealed].
+                    (RegsOk_user owns _ _ hregs epc) _ hr eq_refl) as [_ hsealed].
       exact (SysSealed_unsealed cu i a hsealed hia ha).
   Qed.
 
@@ -125,27 +125,27 @@ Section SystemCode.
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     unfold ContainsReadable, heldForExec. rewrite hpc.
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
-    assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c ->
+    assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c -> isHandle c = false ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
-    { intros c a hr ha.
-      pose proof (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall c hr)
+    { intros c a hr hh ha.
+      pose proof (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall c hr hh)
         as [hcok _].
       destruct (okAddrs _ _ _ hcok a ha) as [h | h].
       - apply own_visible. unfold ownB. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec owns a) h). apply orb_true_r. }
     assert (hun : forall cu i, ReachableCap mA (heldAllRegs (viewThread mA t)) (Unsealed cu i) ->
                                SubsetB i.(addrs) (visibleExceptSysCode o)).
-    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr ha). cbn.
+    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr eq_refl ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_unsealed cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es). }
+               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr eq_refl)) ha es). }
     assert (hent : forall cu i,
                ReachableCap mA (heldAllRegs (viewThread mA t)) (Sealed (inr exportKey) cu i) ->
                SubsetB i.(addrs) (visibleExceptSysCode o)).
-    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr ha). cbn.
+    { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr systemKeyNotExport ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_data exportKey cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr)) ha es). }
+               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr systemKeyNotExport)) ha es). }
     assert (hts : SubsetB (trustedStackRegion t) (visibleExceptSysCode o)).
     { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha. unfold visibleExceptSysCode.
       pose proof (trustedStack_sub o a ha) as hoa.
