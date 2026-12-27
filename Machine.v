@@ -115,9 +115,10 @@ Class SystemParams `{CapDecode} := {
     (* The addresses of device registers (memory-mapped I/O).
 
        Threads read and write them through ordinary caps, like any other
-       memory. What is special is that the device can change them at any
-       time, without any thread executing. That is the external step
-       below (StepExternal). *)
+       memory. What is special is that they can change at any time,
+       without any thread executing. That is the external step below
+       (StepExternal). Caps may be stored here, and an external step may
+       use the caps it finds here (extHeld below). *)
     deviceMem : Addr -> bool;
 
     (* The addresses of the register spill areas of all threads together.
@@ -1001,40 +1002,44 @@ Section Machine.
   (* What any external event must satisfy                             *)
   (* ---------------------------------------------------------------- *)
 
-  (* For every external event (every ext), with m' the memory it gives:
-     - every byte at an address outside deviceMem and outside spillMem
-       is the same. So an event changes only device memory and spill
-       memory;
-     - every cell is one of:
-       - completely unchanged (its bytes and its tag);
-       - it has an address in deviceMem and is untagged afterwards;
-       - it has an address in spillMem. Then nothing is said of its tag
-         or of its bytes in spillMem: it may hold any cap afterwards.
-       So a cell the event changes does not hold a cap right after
-       it. A device cell the event does not change keeps what it had,
-       including a cap a thread stored there;
-     - what it does to the global registers and to device memory
-       depends only on the global registers and device memory. Take
-       another memory m2 that agrees with m on the addresses in
-       deviceMem. Then the event in m2 gives the same new global
-       registers, and a memory m2' that agrees with m' on the addresses
-       in deviceMem.
-       Spill memory is left out, before and after. It holds the saved
-       registers of threads that are not running, which are private:
-       the result must not depend on it, and what is written there
-       may differ between the two memories. No thread can read it. *)
+  (* Every address of the cell is in device memory. *)
+  Definition DeviceCell (ca : CapAddr) : Prop :=
+    forall a, In a (capAddrBytes ca) -> deviceMem a = true.
+
+  (* The caps an external event starts with: those stored in device
+     memory when it happens. No others: in particular, an event cannot
+     make a cap to device memory itself. *)
+  Definition extHeld (m : Memory) (c : Cap) : Prop :=
+    exists ca, DeviceCell ca /\ readCap m ca = Some c.
+
+  (* The event also accesses device memory directly, without a cap. From
+     m1 to m2 it changes device memory only, and a cap it stores there is
+     one it could reach at the start (in m), and is not Local. *)
+  Definition DeviceUpdate (m m1 m2 : Memory) : Prop :=
+    SameOutside m1 m2 deviceMem /\
+      forall ca d, readCap m2 ca = Some d ->
+                   SameCapAddr m1 m2 ca \/
+                     (DeviceCell ca /\ ReachableCap m (extHeld m) d /\
+                        capCanBeStored d Label.Global = true).
+
+  (* What ExecValid says of an instruction's use of memory, with extHeld
+     in place of the caps in the thread's registers, except that
+     - the event also reads and writes device memory directly;
+     - it may also change spill memory in any way (from m2 to m'), and
+       what it does elsewhere does not depend on spill memory (rb and rt
+       have none of it). *)
   Definition ExtValid : Prop :=
     forall e g m g' m',
       ext e g m = (g', m') ->
-      (forall a, deviceMem a = false -> spillMem a = false ->
-                 m'.(readByte) a = m.(readByte) a) /\
-        (forall ca,
-            SameCapAddr m m' ca \/
-              ((exists a, In a (capAddrBytes ca) /\ deviceMem a = true) /\
-                 m'.(readTag) ca = false) \/
-              (exists a, In a (capAddrBytes ca) /\ spillMem a = true)) /\
-        (forall m2,
-            SameBytesTags deviceMem deviceMem m m2 ->
-            exists m2', ext e g m2 = (g', m2') /\
-                          SameBytesTags deviceMem deviceMem m' m2').
+      (exists m1 m2, ValidMemUpdate m (extHeld m) m1 /\
+                       DeviceUpdate m m1 m2 /\ SameOutside m2 m' spillMem) /\
+        (forall (rb rt : Addr -> bool) mB,
+            SubsetB deviceMem rb -> SubsetB deviceMem rt ->
+            (forall a, ReachableAddr m (extHeld m) a Perm.Load -> rb a = true) ->
+            (forall cu i, ReachableCap m (extHeld m) (Unsealed cu i) ->
+                          hasPerm i Perm.Load -> hasPerm i Perm.LoadCap ->
+                          SubsetB i.(addrs) rt) ->
+            (forall a, rb a = true \/ rt a = true -> spillMem a = false) ->
+            SameBytesTags rb rt m mB ->
+            exists mB', ext e g mB = (g', mB') /\ SameBytesTags rb rt m' mB').
 End Machine.

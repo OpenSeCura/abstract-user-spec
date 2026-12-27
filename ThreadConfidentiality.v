@@ -705,39 +705,26 @@ Section ThreadConfidentiality.
     exact (visibleTo_readable o t mA hown (others_In _ _ _ _ _ hsplit hin) hmem hok).
   Qed.
 
-  (* An external event depends only on device memory: if two memories
-     agree on a set r that has all of device memory and none of spill
+  (* An external event depends only on shared memory: if two memories
+     agree on a set r that has all of shared memory and none of spill
      memory, they agree on r after the same event *)
   Lemma ext_transfer r e g mA mB g' mA' :
-    SubsetB deviceMem r -> (forall a, r a = true -> spillMem a = false) ->
+    MemOk owns mA ->
+    (forall a, SharedAddr owns a -> r a = true) -> (forall a, r a = true -> spillMem a = false) ->
     SameBytesTags r r mA mB -> ext e g mA = (g', mA') ->
     exists mB', ext e g mB = (g', mB') /\ SameBytesTags r r mA' mB'.
   Proof.
-    intros hdev hns hsame hext.
-    destruct (extValid _ _ _ _ _ hext) as (hbA & hcA & hread).
-    destruct (hread mB (SameBytesTags_sub _ _ _ _ _ _ hdev hdev hsame)) as (mB' & hextB & hsd).
-    destruct (extValid _ _ _ _ _ hextB) as (hbB & hcB & _).
-    exists mB'. split; [exact hextB |].
-    destruct hsame as [hsb hst]. destruct hsd as [hdb hdt]. split.
-    - intros a ha. destruct (deviceMem a) eqn:ed.
-      + exact (hdb a ed).
-      + rewrite (hbA a ed (hns a ha)), (hbB a ed (hns a ha)). exact (hsb a ha).
-    - intros ca (b & hin & hb).
-      assert (hnsp : forall a, In a (capAddrBytes ca) -> spillMem a = false).
-      { intros a ha. rewrite (spillWhole _ layoutOk a b (same_cell _ _ _ ha hin)).
-        exact (hns b hb). }
-      destruct (existsb deviceMem (capAddrBytes ca)) eqn:ed.
-      + apply hdt. apply existsb_exists in ed. exact ed.
-      + assert (hnd : (exists a, In a (capAddrBytes ca) /\ deviceMem a = true) -> False).
-        { intros (a & ha & hda).
-          assert (existsb deviceMem (capAddrBytes ca) = true)
-            by (apply existsb_exists; exists a; split; assumption).
-          congruence. }
-        destruct (hcA ca) as [[htA _] | [[hd _] | (a & ha & hsa)]];
-          [| destruct (hnd hd) | rewrite (hnsp a ha) in hsa; discriminate].
-        destruct (hcB ca) as [[htB _] | [[hd _] | (a & ha & hsa)]];
-          [| destruct (hnd hd) | rewrite (hnsp a ha) in hsa; discriminate].
-        rewrite <- htA, <- htB. apply hst. exists b. split; assumption.
+    intros hmem hsh hns hsame hext.
+    destruct (extValid _ _ _ _ _ hext) as (_ & hread).
+    apply (hread r r mB).
+    - intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
+    - intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
+    - intros a (cu & i & hr & _ & ha).
+      exact (hsh a (proj1 (extReachable_addr owns _ cu i a layoutOk hmem hr ha))).
+    - intros cu i hr _ _ a ha.
+      exact (hsh a (proj1 (extReachable_addr owns _ cu i a layoutOk hmem hr ha))).
+    - intros a [h | h]; exact (hns a h).
+    - exact hsame.
   Qed.
 
   (* What a step is: a step of the n-th thread (counting from 0), or
@@ -831,22 +818,24 @@ Section ThreadConfidentiality.
      there.
 
      So an external step does not depend on a thread's registers or
-     memory. It is
-     where ExtValid's last part is used. The invariant is not needed. *)
+     memory. It is where ExtValid's last part is used. Of the invariant,
+     only MemOk of sA is needed: with it, what the event can reach is
+     shared memory. *)
   Theorem external_confidentiality opre oj opost e sA sB sA' :
     owns = opre ++ oj :: opost ->
+    MemOk owns sA.(mem) ->
     SameExceptThread (length opre) oj sA sB ->
     StepLabelled (StepOfEvent e) sA sA' ->
     exists sB', StepLabelled (StepOfEvent e) sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
-    intros hsplit (hthr & hg & hsame) (hthrA & hext).
-    assert (hdev : SubsetB deviceMem (outsideThread oj)).
-    { intros a ha. destruct (deviceShared _ layoutOk a ha) as [hsp hall].
+    intros hsplit hmem (hthr & hg & hsame) (hthrA & hext).
+    assert (hdev : forall a, SharedAddr owns a -> outsideThread oj a = true).
+    { intros a [hsp hall].
       unfold outsideThread. rewrite hsp, (hall oj (this_In _ _ _ _ hsplit)). reflexivity. }
     assert (hns : forall a, outsideThread oj a = true -> spillMem a = false).
     { intros a ha. unfold outsideThread in ha. apply andb_true_iff in ha.
       apply negb_true_iff. exact (proj2 ha). }
-    destruct (ext_transfer (outsideThread oj) e _ _ sB.(mem) _ _ hdev hns hsame hext)
+    destruct (ext_transfer (outsideThread oj) e _ _ sB.(mem) _ _ hmem hdev hns hsame hext)
       as (mB' & hextB & hsameB).
     - exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := sB.(threads) |}.
       split; [split; [reflexivity |] | split; [| split; [reflexivity | exact hsameB]]].
@@ -870,7 +859,7 @@ Section ThreadConfidentiality.
     exists sB', StepLabelled l sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
     intros hsplit hinv hsameS hne hstepL. destruct l as [n | e].
-    2: exact (external_confidentiality opre oj opost e sA sB sA' hsplit hsameS hstepL).
+    2: exact (external_confidentiality opre oj opost e sA sB sA' hsplit (proj1 (proj2 hinv)) hsameS hstepL).
     destruct hinv as (hown & hmem & hthreads).
     destruct hsameS as (hthr & hg & hsame).
     destruct hstepL as (pre & t & t' & post & hlen & hs & hstep & hs').

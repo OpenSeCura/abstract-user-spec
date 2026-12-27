@@ -97,20 +97,9 @@ Section SystemCode.
     - rewrite hs in hthreads.
       destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
       exact (thread_step_sysCode o _ _ t _ _ t' hown (this_In _ _ _ _ hsplit) hmem hok hstep).
-    - destruct (external_changes extValid _ _ hext) as (_ & hbytes & hcells). split.
-      + intros a ha. symmetry. apply hbytes.
-        * destruct (deviceMem a) eqn:ed; [| reflexivity].
-          exfalso. exact (sysCodeNotDevice _ layoutOk a ha ed).
-        * exact (proj1 (sysCodeShared _ layoutOk a ha)).
-      + intros ca (b & hb & hsb).
-        destruct (hcells ca) as [[htag _] | [[(a & ha & hda) _] | (a & ha & hsa)]].
-        * exact htag.
-        * exfalso.
-          rewrite (sysCodeWhole _ layoutOk b a (same_cell ca b a hb ha)) in hsb.
-          exact (sysCodeNotDevice _ layoutOk a hsb hda).
-        * exfalso.
-          rewrite (sysCodeWhole _ layoutOk b a (same_cell ca b a hb ha)) in hsb.
-          rewrite (proj1 (sysCodeShared _ layoutOk a hsb)) in hsa. discriminate.
+    - apply (external_same_region owns layoutOk extValid s s' sysCode hmem hext (sysCodeWhole _ layoutOk)).
+      + intros a ha. exact (proj1 (sysCodeShared _ layoutOk a ha)).
+      + intros a ha _ hn. rewrite ha in hn. discriminate.
   Qed.
 
   (* The addresses visible to the thread with entry o in owns (visibleTo,

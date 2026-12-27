@@ -611,10 +611,11 @@ Section ThreadInvariantPreserved.
        that stepped, with its new registers and new frames, and of
        every other thread, which the step did not change.
      The step may be a thread stepping or an external event (see Step
-     in Machine.v). In an external event no thread stepped, and the
-     only changes to memory are that some device cells changed and lost
-     their caps, and that some spill cells changed in any way. MemOk
-     says nothing about a spill cell, so it still holds.
+     in Machine.v). In an external event no thread stepped. A cap it
+     stores outside spill memory is one it could reach from the caps in
+     device memory, so it satisfies CapOk noAddrs, and the cell it is
+     stored in is shared. Spill cells may change in any way, but MemOk
+     says nothing about them. So MemOk still holds.
 
      What it is for. thread_isolation assumes the invariant of the
      state before a step. This theorem supplies that assumption for the
@@ -660,22 +661,26 @@ Section ThreadInvariantPreserved.
       + apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
         apply in_or_app. right. exact hk.
     - (* an external event *)
-      pose proof (external_changes extValid _ _ hext) as (hthr & _ & hcells).
+      pose proof (proj1 hext) as hthr.
       split; [exact hown | split].
-      + (* a cap readable now was readable before, at the same cell *)
+      + (* A changed cell holds a cap the event could reach, so it is Ok in
+           shared memory, and the cell itself is shared. *)
         intros ca c b hrd hb.
-        destruct (hcells ca) as [hsame | [[_ htag] | (a & ha & hsa)]].
+        destruct (spillMem b) eqn:hsb.
+        { split.
+          - intros [hns _] _. rewrite hns in hsb. discriminate.
+          - intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsb hin hst). }
+        destruct hext as (_ & e & hext).
+        destruct (external_caps owns layoutOk extValid _ _ _ _ _ ca c b hext hrd hb hsb)
+          as [hsame | [hreach hshared]].
         * rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca c b hrd hb).
-        * unfold readCap in hrd. rewrite htag in hrd. discriminate.
-        * (* a spill cell: all of it is spill memory, so MemOk says
-             nothing about the cap in it *)
-          rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)) in hsa.
-          split.
-          -- intros [hns _] _. rewrite hns in hsa. discriminate.
-          -- intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsa hin hst).
+        * specialize (hshared hmem). split.
+          -- intros _ _. exact (extReachable_ok owns _ c layoutOk hmem hreach).
+          -- intros o hin hst. exfalso. pose proof (proj2 hshared o hin) as hn.
+             unfold ownB in hn. rewrite hst in hn. discriminate.
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
-        pose proof (external_same_on owns layoutOk extValid s s' ok hown hk hext) as hsame.
+        pose proof (external_same_on owns layoutOk extValid s s' ok hown hmem hk hext) as hsame.
         pose proof (viewLocal _ layoutOk tk _ _ (SameBytesTags_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
         * rewrite hv. exact hheld.

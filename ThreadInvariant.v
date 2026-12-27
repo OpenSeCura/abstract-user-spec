@@ -407,9 +407,9 @@ Section ThreadInvariant.
 
            What it is for. system_code_unchanged (SystemCode.v) says no
            step changes the system's code. An external step changes
-           device memory, and clears the tag of a cell with an address
-           in device memory. With this assumption such a cell has no
-           address in the system's code. Whole cells are also needed
+           device memory, and what it can reach from the caps stored
+           there. With this assumption neither has an address in the
+           system's code. Whole cells are also needed
            for a thread's step: writing one byte clears the tag of its
            whole cell, so a cell partly in the system's code could lose
            its tag by a write to its other part. *)
@@ -418,11 +418,12 @@ Section ThreadInvariant.
 
         (* What it is. Every address of the device registers is shared.
 
-           What it is for. An external step changes device memory
-           without any thread executing. With this assumption it
-           changes no thread's stack and no thread's trusted stack, so
-           it changes nothing of any thread. Device memory is then part
-           of shared memory. *)
+           What it is for. An external step changes device memory, and
+           what it can reach from the caps stored there, without any
+           thread executing. With this assumption device memory is part
+           of shared memory, so by MemOk those caps reach only shared
+           memory. So an external step changes no thread's stack and no
+           thread's trusted stack: it changes nothing of any thread. *)
         deviceShared : forall a, deviceMem a = true -> SharedAddr a;
 
         (* What it is. Spill memory is made of whole cells, and no
@@ -740,6 +741,61 @@ Section ThreadInvariant.
         split; [exact (proj1 IHy) | split].
         + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
         + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy) hs).
+    Qed.
+
+    (* Everything data-reachable from caps that are Ok in shared memory is
+       Ok in shared memory *)
+    Lemma ReachableCap_shared_ok m held0 :
+      0 < CAPSIZE_BYTES -> MemOk m ->
+      (forall c, held0 c -> CapOk noAddrs c) ->
+      forall c, ReachableCap m held0 c -> CapOk noAddrs c.
+    Proof.
+      intros hpos hmem hH c hr.
+      induction hr as [c inPf | y yPf IHy z yz | x xPf IHx y z xyz
+                      | x xPf IHx y yPf IHy z xyz | x xPf IHx y yPf IHy z xyz
+                      | y yPf IHy z yz].
+      - exact (hH c inPf).
+      - exact (CapOk_Restrict _ _ _ yz IHy).
+      - destruct xyz as (cx & a & ca & -> & _ & _ & hcov & hrd & ->).
+        apply CapOk_attenuateCap.
+        destruct (cell_nonempty ca hpos) as (b & hb).
+        destruct (okAddrs _ _ (proj1 IHx) b (hcov b hb)) as [e | e]; [discriminate e |].
+        apply (proj1 (hmem ca y b hrd hb) e).
+        destruct (sysCode b) eqn:hs; [| reflexivity].
+        exfalso. exact (SysSealed_unsealed cx a b (proj2 IHx) (hcov b hb) hs).
+      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & _ & ->).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy) hs).
+      - destruct xyz as (cx & a & k & cy & i & -> & _ & -> & ->).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_data k cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_data k cy i (proj2 IHy) hs).
+      - destruct yz as (cy & i & cu & -> & _ & ->).
+        split; [exact (proj1 IHy) | split].
+        + intros b hb hs. exfalso. exact (SysSealed_unsealed cy i b (proj2 IHy) hb hs).
+        + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy) hs).
+    Qed.
+
+    (* Everything an external event can reach is Ok in shared memory *)
+    Lemma extReachable_ok m c :
+      LayoutOk -> MemOk m -> ReachableCap m (extHeld m) c -> CapOk noAddrs c.
+    Proof.
+      intros hl hmem. apply (ReachableCap_shared_ok m (extHeld m) (capsizePos hl) hmem).
+      intros c' (ca & hca & hrd). destruct (cell_nonempty ca (capsizePos hl)) as (b & hb).
+      apply (proj1 (hmem ca c' b hrd hb) (deviceShared hl b (hca b hb))).
+      destruct (sysCode b) eqn:hs; [| reflexivity].
+      destruct (sysCodeNotDevice hl b hs (hca b hb)).
+    Qed.
+
+    Lemma extReachable_addr m cu i a :
+      LayoutOk -> MemOk m -> ReachableCap m (extHeld m) (Unsealed cu i) ->
+      i.(addrs) a = true -> SharedAddr a /\ sysCode a = false.
+    Proof.
+      intros hl hmem hr ha. pose proof (extReachable_ok m _ hl hmem hr) as [h1 h2]. split.
+      - destruct (okAddrs _ _ h1 a ha) as [e | e]; [discriminate e | exact e].
+      - destruct (sysCode a) eqn:hs; [| reflexivity].
+        exfalso. exact (SysSealed_unsealed cu i a h2 ha hs).
     Qed.
 
     (* What a sentry that satisfies CapOk S leads to, satisfies PcOk S *)
