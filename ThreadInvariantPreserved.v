@@ -453,7 +453,7 @@ Section ThreadInvariantPreserved.
       - apply (ResumeAt_ok _ _ _ (proj1 (proj2 (proj2 (savedList_inv _ _ hsv)))) hres).
       - rewrite hcur. exact hsv.
       - rewrite hargs. apply Forall_withPrefix. constructor; [apply ValOk_inr | constructor].
-      - rewrite hscr. exact hvscr.
+      - rewrite hscr. apply Forall_cleared.
     Qed.
 
     Lemma markHandling_ok f : FrameOk (stackOf o) f -> FrameOk (stackOf o) (markHandling f).

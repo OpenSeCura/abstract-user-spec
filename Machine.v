@@ -622,7 +622,7 @@ Section Machine.
       ResumeAt v.(regContext).(crossCompartmentSaves).(retAddr) v'.(pcc) /\
         v'.(regContext).(crossCompartmentSaves) = v.(regContext).(crossCompartmentSaves) /\
         v'.(regContext).(argsRets) = withPrefix [inr (errorCode e)] v.(regContext).(argsRets) /\
-        v'.(regContext).(scratch) = v.(regContext).(scratch) /\
+        v'.(regContext).(scratch) = cleared v.(regContext).(scratch) /\
         v'.(trustedStack) = v.(trustedStack) /\
         SameOutside m m' trustedStackMem.
 
