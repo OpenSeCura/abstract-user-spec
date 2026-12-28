@@ -410,11 +410,7 @@ Section Machine.
         CapInfo_le i' i /\
         Rights_le i.(rights) i'.(rights) /\ Rights_le i.(keep) i'.(keep) /\
         SubsetB i'.(addrs) (stackExtendRegion cu i) /\
-        (* The callee's stack pointer starts at the end its stack does not
-           grow from, so that its whole stack is unused: every address of
-           its stack is on the extendable side of cu', *)
-        (forall a, i'.(addrs) a = true -> stackExtend cu' a = true) /\
-        (* and any other address on that side lies beyond its whole stack *)
+        (* The stack pointer is not before the start of the stack *)
         (forall a, stackExtend cu' a = true -> i'.(addrs) a = false ->
                    forall b, i'.(addrs) b = true -> stackExtend b a = true).
 
@@ -601,7 +597,7 @@ Section Machine.
              of the caller's pointer *)
           CalleeStack v.(regContext).(crossCompartmentSaves).(stackPtr)
             v'.(regContext).(crossCompartmentSaves).(stackPtr) /\
-          HasRoom (region v'.(regContext).(crossCompartmentSaves).(stackPtr)) e.(stackNeeded) /\
+          HasRoom (stackExtendRegionSp v'.(regContext).(crossCompartmentSaves).(stackPtr)) e.(stackNeeded) /\
           (* and it is zeroed *)
           Zeroed m' (region v'.(regContext).(crossCompartmentSaves).(stackPtr)) /\
           SameOutside m m'
