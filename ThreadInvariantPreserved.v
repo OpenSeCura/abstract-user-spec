@@ -535,12 +535,67 @@ Section ThreadInvariantPreserved.
         unfold markHandling. apply FrameOk_mk; auto.
     Qed.
 
+    Lemma keptOrCleared_ok l l' :
+      Forall (ValOk (stackOf o)) l -> KeptOrCleared l l' -> Forall (ValOk (stackOf o)) l'.
+    Proof.
+      intros hl h. induction h as [| x x' l l' hx h ih]; [constructor |].
+      inversion hl as [| ? ? hx1 hl1]; subst. constructor; [| exact (ih hl1)].
+      destruct hx as [-> | ->]; [exact hx1 | apply ValOk_inr].
+    Qed.
+
+    Lemma answer_ok x :
+      ValOk (stackOf o) x -> Answer v v' x ->
+      Forall (ValOk (stackOf o)) v'.(regContext).(argsRets).
+    Proof.
+      intros hx (others & heq & hk). destruct hview as (_ & _ & hargs & _).
+      rewrite heq. constructor; [exact hx |].
+      refine (keptOrCleared_ok _ _ _ hk).
+      destruct hargs; [constructor | assumption].
+    Qed.
+
+    Lemma helper_ok :
+      HelperReturn trustedStackMem m v m' v' ->
+      Forall (ValOk (stackOf o)) v'.(regContext).(argsRets) ->
+      Forall (FrameOk (stackOf o)) v'.(trustedStack) -> Good.
+    Proof.
+      intros (hres & hcur & hscr & _) hargs hfr.
+      destruct hview as (_ & hsv & _ & hvscr).
+      split; [| exact hfr]. split; [| split; [| split]].
+      - apply (ResumeAt_ok _ _ _ (proj1 (proj2 (proj2 (savedList_inv _ _ hsv)))) hres).
+      - rewrite hcur. exact hsv.
+      - exact hargs.
+      - rewrite hscr. exact hvscr.
+    Qed.
+
+    Lemma recoverStack_ok : SysRecoverStack trustedStackMem m v m' v' -> Good.
+    Proof.
+      intros (hh & hts' & f & rest & sp & hts & hcs & hans).
+      destruct (top_frame f rest hts) as [hf _].
+      destruct (savedList_inv _ _ (frame_saved f hf)) as (hsp & _).
+      destruct (CalleeStack_ok _ _ _ hsp hcs) as [hsp' _].
+      apply (helper_ok hh (answer_ok _ hsp' hans)). rewrite hts'. exact hframes.
+    Qed.
+
+    Lemma setter_ok n b :
+      HelperReturn trustedStackMem m v m' v' ->
+      Forall (ValOk (stackOf o)) v'.(regContext).(argsRets) ->
+      (exists f rest, v.(trustedStack) = f :: rest /\
+         v'.(trustedStack) = {| saved := f.(saved); callee := f.(callee);
+                                faults := n f; handling := b f |} :: rest) ->
+      Good.
+    Proof.
+      intros hh hargs (f & rest & hts & hts').
+      destruct (top_frame f rest hts) as [(h1 & h2 & h3 & h4) hrest].
+      apply (helper_ok hh hargs).
+      rewrite hts'. constructor; [apply FrameOk_mk; assumption | exact hrest].
+    Qed.
+
     Lemma sys_view_ok out :
       (forall r, out = CompartmentCall r -> CapOk (stackOf o) r) ->
       SysStep trustedStackMem m v m' v' out -> Good.
     Proof.
-      intros href [_ hsys].
-      destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
+      intros href (_ & _ & hsys).
+      destruct out as [entryRef | | cause value | | n | | |]; cbn in hsys; try contradiction.
       - destruct hsys as [hcall | [(e & hfail) | hret]].
         + exact (sysCall_ok entryRef (href _ eq_refl) hcall).
         + exact (sysCallFail_ok e hfail).
@@ -554,6 +609,17 @@ Section ThreadInvariantPreserved.
         + exact (stackful_ok cause value hful).
         + exact (stackless_ok cause value hless).
         + exact (sysReturn_ok true hret).
+      - destruct hsys as (hh & hts' & hans).
+        apply (helper_ok hh (answer_ok _ (ValOk_inr _ _) hans)). rewrite hts'. exact hframes.
+      - destruct hsys as (hh & hts' & hans).
+        apply (helper_ok hh (answer_ok _ (ValOk_inr _ _) hans)). rewrite hts'. exact hframes.
+      - exact (recoverStack_ok hsys).
+      - destruct hsys as (hh & hk & hfr).
+        destruct hview as (_ & _ & hargs & _).
+        exact (setter_ok faults (fun _ => false) hh (keptOrCleared_ok _ _ hargs hk) hfr).
+      - destruct hsys as (hh & f & rest & hts & hans & hts').
+        apply (setter_ok (fun _ => 0) handling hh (answer_ok _ (ValOk_inr _ _) hans)).
+        exists f, rest. split; [exact hts | exact hts'].
     Qed.
   End SysView.
 

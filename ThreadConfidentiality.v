@@ -304,7 +304,7 @@ Section ThreadConfidentiality.
       SysStep ts m1 v m1' v' out ->
       SameOutside m1 m1' (fun a => r a || topFrameStack v a).
     Proof.
-      intros [_ hsys].
+      intros (_ & _ & hsys).
       assert (hw : forall R, SameOutside m1 m1' R -> (forall a, R a = true -> r a = true) ->
                              SameOutside m1 m1' (fun a => r a || topFrameStack v a)).
       { intros R hso hsub. apply (SameOutside_weaken _ _ _ _ hso).
@@ -316,7 +316,7 @@ Section ThreadConfidentiality.
         apply orb_true_iff in ha. destruct ha as [ha | ha].
         - rewrite (hts a ha). reflexivity.
         - rewrite ha. apply orb_true_r. }
-      destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
+      destruct out as [entryRef | | cause value | | n | | |]; cbn in hsys; try contradiction.
       - destruct hsys as [hcall | [(e & hfail) | hr]].
         + destruct hcall as (rcu & ri & comp & e & _ & _ & hcs & _ & _ & hso & _).
           apply (hw _ hso). intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
@@ -340,6 +340,12 @@ Section ThreadConfidentiality.
             exact (stackCap_sub cu i hstk a (proj1 ha)).
         + destruct hless as (f & rest & h & _ & _ & _ & _ & _ & _ & _ & hso). exact (hw _ hso hts).
         + destruct hunw as (f & rest & _ & _ & hr). exact (hret true hr).
+      (* The helper functions *)
+      - destruct hsys as ((_ & _ & _ & hso) & _). exact (hw _ hso hts).
+      - destruct hsys as ((_ & _ & _ & hso) & _). exact (hw _ hso hts).
+      - destruct hsys as ((_ & _ & _ & hso) & _). exact (hw _ hso hts).
+      - destruct hsys as ((_ & _ & _ & hso) & _). exact (hw _ hso hts).
+      - destruct hsys as ((_ & _ & _ & hso) & _). exact (hw _ hso hts).
     Qed.
   End Sys.
 
@@ -479,7 +485,7 @@ Section ThreadConfidentiality.
       { pose proof (exec_same_on owns layoutOk execValid o (trustedStackOf o) g m t g1 m1 t1 _
                       hin hmem hok hex) as hs0.
         destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr1 & _).
-        apply (tsLocal _ layoutOk t t1 m m1 hsr1).
+        apply (fun h => proj1 (tsLocal _ layoutOk t t1 m m1 hsr1 h)).
         unfold trustedStackRegion. rewrite (proj1 hok). apply hs0.
         - destruct hown as [hown1 _]. apply (hown1 o hin).
         - intros a ha. exact (trustedStack_not_stack owns o a hown hin ha). }

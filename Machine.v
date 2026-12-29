@@ -98,6 +98,12 @@ Class SystemParams `{CapDecode} := {
        context (as opposed to unwinding) *)
     isInstall : Bytes -> bool;
 
+    (* The number some bytes stand for, and the bytes for a number and
+       for a yes or no answer. Used by the helper functions. *)
+    bytesToNat : Bytes -> nat;
+    natToBytes : nat -> Bytes;
+    boolToBytes : bool -> Bytes;
+
     (* The addresses of the system's own code.
 
        When the system starts a callee or a handler, it gives that code a
@@ -116,7 +122,8 @@ Class SystemParams `{CapDecode} := {
        A thread never has an unsealed cap with an address in sysCode
        (CapOk condition 6 in ThreadInvariant.v). It may have sentries
        into it: the return address above, and in an implementation the
-       sentry it jumps to in order to make a compartment call. When the
+       sentries it jumps to in order to make a compartment call or to
+       use one of the helper functions. When the
        program counter is at an address in sysCode, the thread has
        entered the system, and its next step is a system transition and
        nothing else (see ExecValid). *)
@@ -259,7 +266,12 @@ Section Machine.
       (* One frame per compartment call in progress, innermost first.
          Read out of the thread's trusted stack. Call pushes a frame,
          Return pops it *)
-      trustedStack : list Frame
+      trustedStack : list Frame;
+
+      (* The thread's number, and how many frames its trusted stack can
+         hold. Also read out of the trusted stack. They never change. *)
+      threadId : Bytes;
+      maxFrames : nat
     }.
 
   (* What a stackful handler is given about the faulting code *)
@@ -279,7 +291,14 @@ Section Machine.
   Inductive SysOutcome :=
   | CompartmentCall (entryRef : Cap)  (* the exportKey-sealed reference supplied *)
   | CompartmentReturn
-  | Fault (cause : Bytes) (value : Bytes).
+  | Fault (cause : Bytes) (value : Bytes)
+  (* The helper functions. A thread calls one, and it returns to the
+     thread. The last two change the innermost frame. *)
+  | GetThreadId                      (* the thread's number *)
+  | HasTrustedStackSpace (n : Bytes) (* is there room for n more frames? *)
+  | RecoverStack                     (* the stack the current call was given *)
+  | ClearHandling                    (* the fault handler has finished *)
+  | ResetFaults.                     (* read the fault count and reset it *)
 
   (* What an instruction did: inl if it did not enter the system, inr
      if it did *)
@@ -649,7 +668,7 @@ Section Machine.
     Definition markHandling (f : Frame) : Frame :=
       {| saved := f.(saved);
          callee := f.(callee);
-         faults := S f.(faults);
+         faults := f.(faults);
          handling := true |}.
 
     (* The system can spill a FaultContext at the faulting stack pointer cu:
@@ -802,7 +821,7 @@ Section Machine.
           EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) /\
           v'.(trustedStack) =
             {| saved := f.(saved); callee := f.(callee);
-               faults := f.(faults); handling := false |} :: rest /\
+               faults := S f.(faults); handling := false |} :: rest /\
           SameOutside m m' trustedStackMem.
 
     Definition SysHandlerReturn (f : Frame) (rest : list Frame) : Prop :=
@@ -817,6 +836,75 @@ Section Machine.
       exists f rest,
         v.(trustedStack) = f :: rest /\
           if f.(handling) then SysHandlerReturn f rest else SysReturn false.
+
+    (* --- The helper functions ------------------------------------ *)
+
+    (* What the five have in common: the thread carries on at its return
+       address, with its stack pointer, globals pointer, return address,
+       callee-saved and scratch registers as they were. Memory outside
+       its trusted stack is unchanged. *)
+    Definition HelperReturn : Prop :=
+      ResumeAt v.(regContext).(crossCompartmentSaves).(retAddr) v'.(pcc) /\
+        v'.(regContext).(crossCompartmentSaves) = v.(regContext).(crossCompartmentSaves) /\
+        v'.(regContext).(scratch) = v.(regContext).(scratch) /\
+        SameOutside m m' trustedStackMem.
+
+    (* Each register is unchanged or cleared. The spec does not say
+       which, so a caller cannot rely on either. *)
+    Definition KeptOrCleared (l l' : list CapOrBytes) : Prop :=
+      Forall2 (fun x x' => x' = x \/ x' = zeroVal) l l'.
+
+    (* The first return register holds the answer x. Every other argument
+       register is unchanged or cleared. *)
+    Definition Answer (x : CapOrBytes) : Prop :=
+      exists others,
+        v'.(regContext).(argsRets) = x :: others /\
+          KeptOrCleared (tl v.(regContext).(argsRets)) others.
+
+    Definition SysGetThreadId : Prop :=
+      HelperReturn /\ v'.(trustedStack) = v.(trustedStack) /\
+        Answer (inr v.(threadId)).
+
+    Definition SysHasTrustedStackSpace (n : Bytes) : Prop :=
+      HelperReturn /\ v'.(trustedStack) = v.(trustedStack) /\
+        Answer (inr (boolToBytes
+          (Nat.leb (length v.(trustedStack) + bytesToNat n) v.(maxFrames)))).
+
+    (* The answer is the stack the current call was given: the caller's
+       stack, cut at the caller's saved stack pointer *)
+    Definition SysRecoverStack : Prop :=
+      HelperReturn /\ v'.(trustedStack) = v.(trustedStack) /\
+        exists f rest sp,
+          v.(trustedStack) = f :: rest /\
+            CalleeStack f.(saved).(stackPtr) sp /\
+            Answer sp.
+
+    (* A fault handler usually finishes by returning to the system, which
+       then clears the handling flag (SysInstall). A handler may instead
+       jump directly to other code of its compartment, for example to a
+       catch block. It uses this just before, to say it has finished.
+       Otherwise the return from the compartment call would be taken for
+       the handler's (SysCompartmentReturn), and the next fault for a
+       fault in the handler (MayHandle). *)
+    Definition SysClearHandling : Prop :=
+      HelperReturn /\
+        KeptOrCleared v.(regContext).(argsRets) v'.(regContext).(argsRets) /\
+        exists f rest,
+          v.(trustedStack) = f :: rest /\
+            v'.(trustedStack) =
+              {| saved := f.(saved); callee := f.(callee);
+                 faults := f.(faults); handling := false |} :: rest.
+
+    (* The answer is the fault count of the innermost frame, which is then
+       reset to 0 *)
+    Definition SysResetFaults : Prop :=
+      HelperReturn /\
+        exists f rest,
+          v.(trustedStack) = f :: rest /\
+            Answer (inr (natToBytes f.(faults))) /\
+            v'.(trustedStack) =
+              {| saved := f.(saved); callee := f.(callee);
+                 faults := 0; handling := f.(handling) |} :: rest.
 
     (* Outside the thread's trusted stack, the only caps the system stores
        are ones the thread already held in its registers, and it stores
@@ -836,10 +924,12 @@ Section Machine.
                         forall a, In a (capAddrBytes ca) ->
                                   region v.(regContext).(crossCompartmentSaves).(stackPtr) a = true).
 
-    (* A system transition: what it stores obeys SysStores, and it is the
-       transition for the instruction's outcome *)
+    (* A system transition: what it stores obeys SysStores, the thread's
+       number and the size of its trusted stack do not change, and it is
+       the transition for the instruction's outcome *)
     Definition SysStep (o : SysOutcome) : Prop :=
       SysStores /\
+      (v'.(threadId) = v.(threadId) /\ v'.(maxFrames) = v.(maxFrames)) /\
       match o with
       | CompartmentCall entryRef =>
           SysCall entryRef \/
@@ -850,6 +940,11 @@ Section Machine.
             SysReturn true
       | CompartmentReturn => SysCompartmentReturn
       | Fault cause value => SysFault cause value
+      | GetThreadId => SysGetThreadId
+      | HasTrustedStackSpace n => SysHasTrustedStackSpace n
+      | RecoverStack => SysRecoverStack
+      | ClearHandling => SysClearHandling
+      | ResetFaults => SysResetFaults
       end.
   End SysTransitions.
 

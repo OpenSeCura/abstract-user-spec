@@ -632,12 +632,14 @@ Section ThreadInvariant.
         tsLocal : forall t t' m m',
           t'.(trustedStackCapReg) = t.(trustedStackCapReg) ->
           SameBytesTags (trustedStackRegion t) (trustedStackRegion t) m m' ->
-          (viewThread m' t').(trustedStack) = (viewThread m t).(trustedStack);
+          (viewThread m' t').(trustedStack) = (viewThread m t).(trustedStack) /\
+            (viewThread m' t').(threadId) = (viewThread m t).(threadId) /\
+            (viewThread m' t').(maxFrames) = (viewThread m t).(maxFrames);
 
-        (* What it is. A thread's view has three parts. Two of them, the
-           program counter and the registers, are in the thread record.
-           Only the third, the frames, is in memory: in the thread's
-           trusted stack. So for the same thread record t, if two
+        (* What it is. Of a thread's view, the program counter and the
+           registers are in the thread record. The rest (the frames, the
+           thread's number and the size of its trusted stack) is in
+           memory: in the thread's trusted stack. So for the same thread record t, if two
            memories m and m' agree on t's trusted stack, the view
            viewThread reads for t is the same in both.
 

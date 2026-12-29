@@ -259,7 +259,7 @@ Section ThreadIsolation.
           -- destruct (pcc (viewThread m1 t1)) as [c | b] eqn:e.
              ++ exact (ReachableExec_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c (hpc hfetch c eq_refl)).
              ++ apply PcOk_ValOk. intros c e'. discriminate e'.
-        * rewrite (tsLocal _ layoutOk t t1 m m1 hsr); [exact hframes |].
+        * rewrite (fun h => proj1 (tsLocal _ layoutOk t t1 m m1 hsr h)); [exact hframes |].
           unfold trustedStackRegion. rewrite htsp. apply hsame.
           -- destruct hown as [hown _]. apply (hown o hin).
           -- intros a ha. exact (trustedStack_not_stack o a hown hin ha).
@@ -325,8 +325,8 @@ Section ThreadIsolation.
     SameOutside m m' (ownB o).
   Proof.
     intros hok hsys. rewrite (trustedStackRegion_owns o t m hok) in hsys.
-    destruct hsys as [_ hsys].
-    destruct out as [entryRef | | cause value]; cbn in hsys; try contradiction.
+    destruct hsys as (_ & _ & hsys).
+    destruct out as [entryRef | | cause value | | n | | |]; cbn in hsys; try contradiction.
     - destruct hsys as [hcall | [(e & hfail) | hret]].
       + destruct hcall as (rcu & ri & comp & e & _ & _ & hcs & _ & _ & hso & _).
         destruct hcs as (cu & i & cu' & i' & hstk & _).
@@ -351,6 +351,17 @@ Section ThreadIsolation.
         apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
       + destruct hunw as (f & rest & _ & _ & hret).
         exact (sys_return_outside o t m _ m' v' true hok eq_refl hret).
+    (* The helper functions *)
+    - destruct hsys as ((_ & _ & _ & hso) & _).
+      apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+    - destruct hsys as ((_ & _ & _ & hso) & _).
+      apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+    - destruct hsys as ((_ & _ & _ & hso) & _).
+      apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+    - destruct hsys as ((_ & _ & _ & hso) & _).
+      apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
+    - destruct hsys as ((_ & _ & _ & hso) & _).
+      apply (SameOutside_weaken _ _ _ _ hso). apply trustedStack_sub.
   Qed.
 
   (* ---------------------------------------------------------------- *)

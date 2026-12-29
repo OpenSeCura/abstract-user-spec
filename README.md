@@ -26,7 +26,9 @@ of thread isolation, confidentiality and noninterference.
   reachable from the caps it holds (`ExecValid` in [Machine.v](Machine.v)).
 - **Threads** have registers, a stack and a trusted stack. They enter the
   system through atomic **system operations**: `CompartmentCall`,
-  `CompartmentReturn` and `Fault`. These are the atomic spec of the
+  `CompartmentReturn`, `Fault`, and five helper functions (`GetThreadId`,
+  `HasTrustedStackSpace`, `RecoverStack`, `ClearHandling` and
+  `ResetFaults`). These are the atomic spec of the
   nano-kernel's system calls, which will soon be implemented over CHERIoT in
   [SpecCheriot](https://github.com/OpenSeCura/SpecCheriot).
 - **The system** is just the threads' state. A step is a step of any one
