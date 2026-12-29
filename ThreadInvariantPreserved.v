@@ -517,7 +517,9 @@ Section ThreadInvariantPreserved.
       destruct hregs as (hregSv & hregAr & hregSc).
       split.
       - split; [|split; [|split]].
-        + exact (EnterAt_ok _ _ _ _ hcode hpc).
+        + destruct hpc as [hpc | [b hpc]]; [exact (EnterAt_ok _ _ _ _ hcode hpc) |].
+          (* Plain bytes are not a cap *)
+          rewrite hpc. apply PcOk_ValOk. intros c hc _. discriminate hc.
         + eapply Forall_ValLe; [exact (SavedLe_savedList _ _ hregSv) |].
           change (Forall (ValOk (stackOf o))
                     (map (attVal i) (savedList ctx.(faultRegs).(crossCompartmentSaves)))).

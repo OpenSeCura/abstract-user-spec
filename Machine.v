@@ -816,12 +816,17 @@ Section Machine.
        corresponding register of attRegs i ctx.(faultRegs) (RegsLe:
        implementations with compressed permissions may attenuate
        strictly more than attRegs). The program counter is rebuilt from
-       the compartment's code. *)
+       the compartment's code. The handler chooses its address, and it
+       may be one that a cap for the code cannot have: with compressed
+       bounds, one too far outside them, or one that instructions
+       cannot be at. Then the program counter is not a cap, and the
+       thread's next step is a fault. *)
     Definition SysInstall (f : Frame) (rest : list Frame) : Prop :=
       exists cu i ctx,
         CanInstall cu i ctx /\
           RegsLe v'.(regContext) (attRegs i ctx.(faultRegs)) /\
-          EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) /\
+          (EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) \/
+             exists b, v'.(pcc) = inr b) /\
           v'.(trustedStack) =
             {| saved := f.(saved); callee := f.(callee);
                faults := S f.(faults); handling := false |} :: rest /\
