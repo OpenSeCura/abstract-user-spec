@@ -763,11 +763,14 @@ Section Machine.
           v'.(trustedStack) = markHandling f :: rest /\
           SameOutside m m' trustedStackMem.
 
-    (* Double fault, too many faults, or no usable handler *)
+    (* Double fault, too many faults, a jump to something that is not a cap
+       (the system may then unwind even if there is a handler), or no
+       usable handler *)
     Definition SysFaultUnwind : Prop :=
       exists f rest,
         v.(trustedStack) = f :: rest /\
           (~ MayHandle f \/
+             (exists b, v.(pcc) = inr b) \/
              ((f.(callee).(handler) = None \/ ~ StackOk) /\
                 f.(callee).(stacklessHandler) = None)) /\
           SysReturn true.
