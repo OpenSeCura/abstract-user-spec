@@ -287,7 +287,7 @@ Section ThreadIsolation.
     SameOutside m m' (threadMemOf o).
   Proof.
     intros (_ & _ & hframes) -> (f & rest & hts & _ & _ & _ & _ & _ & _ & hso).
-    rewrite hts in hframes. inversion hframes as [| ? ? (_ & _ & _ & hsub) _]; subst.
+    rewrite hts in hframes. inversion hframes as [| ? ? (_ & _ & _ & hsub & _) _]; subst.
     apply (SameOutside_weaken _ _ _ _ hso). intros a ha. unfold threadMemOf.
     apply orb_true_iff in ha. destruct ha as [ha | ha].
     - rewrite ha. apply orb_true_r.

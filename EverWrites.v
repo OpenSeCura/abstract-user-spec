@@ -86,53 +86,6 @@ Section EverWrites.
         * pose proof (hun cu i hr hp a hia) as hx. rewrite (hca a ha) in hx. discriminate.
   Qed.
 
-  (* After a system transition, every frame either was there before (its
-     saved registers are the same), or was pushed by a call. Then its
-     saved registers are the caller's, and the caller's stack pointer was
-     a stack cap. *)
-  Lemma sys_frames ts m v m' v' out :
-    SysStep ts m v m' v' out ->
-    forall f', In f' v'.(trustedStack) ->
-      (exists f, In f v.(trustedStack) /\ f'.(saved) = f.(saved)) \/
-      (f'.(saved) = v.(regContext).(crossCompartmentSaves) /\
-         exists cu i, StackCap v.(regContext).(crossCompartmentSaves).(stackPtr) cu i).
-  Proof.
-    intros (_ & _ & h) f' hin.
-    assert (hsame : v'.(trustedStack) = v.(trustedStack) ->
-                    exists f, In f v.(trustedStack) /\ f'.(saved) = f.(saved)).
-    { intros e. rewrite e in hin. exists f'. auto. }
-    assert (hret : forall b, SysReturn ts m v m' v' b ->
-                    exists f, In f v.(trustedStack) /\ f'.(saved) = f.(saved)).
-    { intros b (f & rest & e & e' & _). rewrite e' in hin. exists f'.
-      split; [rewrite e; right; exact hin | reflexivity]. }
-    assert (htop : forall f g rest, v.(trustedStack) = f :: rest -> v'.(trustedStack) = g :: rest ->
-                    g.(saved) = f.(saved) ->
-                    exists f, In f v.(trustedStack) /\ f'.(saved) = f.(saved)).
-    { intros f g rest e e' eg. rewrite e' in hin. rewrite e. destruct hin as [<- | hin].
-      - exists f. split; [left; reflexivity | exact eg].
-      - exists f'. split; [right; exact hin | reflexivity]. }
-    destruct out as [entryRef | | cause value | | n | | |]; cbn in h.
-    - destruct h as [h | [(e & h) | h]].
-      + destruct h as (rcu & ri & comp & e & _ & _ & hcs & _ & _ & _ & _ & hts).
-        rewrite hts in hin. destruct hin as [<- | hin]; [right | left; exists f'; auto].
-        split; [reflexivity |]. destruct hcs as (cu & i & _ & _ & hstk & _). exists cu, i. exact hstk.
-      + destruct h as (_ & _ & _ & _ & hts & _). left. exact (hsame hts).
-      + left. exact (hret _ h).
-    - left. destruct h as (f & rest & e & h). destruct (handling f); [| exact (hret _ h)].
-      destruct h as [(cu & i & ctx & _ & _ & _ & hts & _) | (_ & h)]; [| exact (hret _ h)].
-      exact (htop _ _ _ e hts eq_refl).
-    - left. destruct h as [h | [h | h]].
-      + destruct h as (f & rest & hh & cu & i & cu' & i' & ctx & e & _ & _ & _ & _ & _ & _ & _ & _ & _ & _ & hts & _).
-        exact (htop _ _ _ e hts eq_refl).
-      + destruct h as (f & rest & hh & e & _ & _ & _ & _ & _ & hts & _). exact (htop _ _ _ e hts eq_refl).
-      + destruct h as (f & rest & _ & _ & h). exact (hret _ h).
-    - left. exact (hsame (proj1 (proj2 h))).
-    - left. exact (hsame (proj1 (proj2 h))).
-    - left. exact (hsame (proj1 (proj2 h))).
-    - left. destruct h as (_ & _ & f & rest & e & hts). exact (htop _ _ _ e hts eq_refl).
-    - left. destruct h as (_ & f & rest & e & _ & hts). exact (htop _ _ _ e hts eq_refl).
-  Qed.
-
   (* ---------------------------------------------------------------- *)
   (* One thread                                                        *)
   (* ---------------------------------------------------------------- *)
@@ -141,29 +94,17 @@ Section EverWrites.
      starting in memory m, may ever write by its own steps. "Can ever
      reach" below is ThreadEverReachable (EverReach.v). r has:
      1. every address in every unsealed cap the thread can ever reach
-        that has the Store permission. An instruction writes there. The
-        system also writes there, through the stack pointer, when it
-        zeroes a callee's stack or spills a fault context;
-     2. for every frame on the thread's trusted stack in m, the addresses
-        on the extendable side of the caller's saved stack pointer. That
-        is the stack given to the call the frame is for. The return from
-        that call zeroes it;
-     3. every address of the thread's trusted stack. The system writes
+        that has the Store permission;
+     2. every address of the thread's trusted stack. The system writes
         the frames there.
      r may have more addresses than these.
 
-     2 is needed because ThreadInvariant does not say that the stack
-     pointers saved in frames have the Store permission.
-
      What it is for. It is ContainsWritable (ThreadConfidentiality.v),
-     with ThreadEverReachable in place of ReachableCap, and with the
-     stacks that returns zero. It keeps holding after a step of the
-     thread (ContainsEverWritable_step). *)
+     with ThreadEverReachable in place of ReachableCap. It keeps holding
+     after a step of the thread (ContainsEverWritable_step). *)
   Definition ContainsEverWritable (r : Addr -> bool) (m : Memory) (t : Thread) : Prop :=
     (forall cu i, ThreadEverReachable m t (Unsealed cu i) -> hasPerm i Perm.Store ->
                   SubsetB i.(addrs) r) /\
-      (forall f, In f (viewThread m t).(trustedStack) ->
-                 SubsetB (stackExtendRegionSp f.(saved).(stackPtr)) r) /\
       SubsetB (trustedStackRegion t) r.
 
   (* What an instruction leaves for the system transition that follows it:
@@ -180,7 +121,7 @@ Section EverWrites.
         StackCap (viewThread m1 t1).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
         SubsetB i.(addrs) r.
   Proof.
-    intros hown hin hmem hok (h1 & h2 & h3) hex.
+    intros hown hin hmem hok (h1 & _) hex.
     pose proof (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) as hnosys.
     destruct (execValid _ _ _ _ _ _ _ hnosys hex) as (hsr & _ & hupd & hregs & _ & _ & _ & hsys & _).
     assert (hsp : forall cu i,
@@ -205,6 +146,23 @@ Section EverWrites.
         exact (hall _ (hregs _ (hsp cu i hst))).
   Qed.
 
+  (* If r satisfies condition 1 of ContainsEverWritable, it has, for
+     every frame, the stack given to the call the frame is for *)
+  Lemma frame_stack r o m t f :
+    ThreadOk owns o t m ->
+    (forall cu i, ThreadEverReachable m t (Unsealed cu i) -> hasPerm i Perm.Store ->
+                  SubsetB i.(addrs) r) ->
+    In f (viewThread m t).(trustedStack) ->
+    SubsetB (stackExtendRegionSp f.(saved).(stackPtr)) r.
+  Proof.
+    intros hok h1 hf a ha. apply stackExtendRegionSp_region in ha.
+    destruct (proj1 (Forall_forall _ _) (proj2 (proj2 hok)) f hf) as (_ & _ & _ & _ & cu & i & hst).
+    rewrite (proj1 hst) in ha. cbn in ha.
+    apply (h1 cu i); [| exact (proj1 (proj2 (proj2 (proj2 (proj2 hst))))) | exact ha].
+    apply ERefl. right. left. exists f. split; [exact hf |]. left.
+    unfold savedList. rewrite (proj1 hst). left. reflexivity.
+  Qed.
+
   (* One step changes memory only at addresses in r, and afterwards r
      still contains what the thread may ever write *)
   Lemma ContainsEverWritable_step pre o post r g m t g' m' t' :
@@ -217,33 +175,22 @@ Section EverWrites.
     pose proof (ThreadEverReachable_step owns layoutOk execValid sysValid pre o post _ _ _ _ _ _
                   hown hmem hsplit hok hstep) as hev.
     pose proof (step_tsreg owns execValid sysValid o _ _ _ _ _ _ hok hstep) as htsr.
-    assert (hw : SameOutside m m' r /\
-                 forall f, In f (viewThread m' t').(trustedStack) ->
-                           SubsetB (stackExtendRegionSp f.(saved).(stackPtr)) r).
-    { pose proof hC as (_ & h2 & h3).
-      destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hs].
-      - destruct (exec_ever r o _ _ _ _ _ _ _ hown hin hmem hok hC hex) as (hso & hfr & _).
-        split; [exact hso |]. rewrite hfr. exact h2.
-      - destruct (exec_ever r o _ _ _ _ _ _ _ hown hin hmem hok hC hex) as (hso & hfr & hsr & hsp).
+    pose proof hC as (h1 & h2).
+    split; [| split].
+    - destruct hstep as [g' m' t' out hex | g1 m1 t1 out g' m' t' hex hs].
+      + destruct (exec_ever r o _ _ _ _ _ _ _ hown hin hmem hok hC hex) as (hso & _). exact hso.
+      + destruct (exec_ever r o _ _ _ _ _ _ _ hown hin hmem hok hC hex) as (hso & hfr & hsr & hsp).
         destruct (sysValid _ _ _ _ _ _ _ hs) as (_ & hsys & _).
         assert (hts1 : SubsetB (trustedStackRegion t1) r)
-          by (unfold trustedStackRegion in *; rewrite hsr; exact h3).
-        split.
-        + apply (SameOutside_trans r m m1 m' hso).
-          apply (SameOutside_weaken _ _ _ _ (sys_writes r _ m1 m' _ _ hts1 hsp out hsys)).
-          intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha]; [exact ha |].
-          unfold topFrameStack in ha. rewrite hfr in ha.
-          destruct (viewThread m t).(trustedStack) as [| f rest]; [discriminate ha |].
-          exact (h2 f (or_introl eq_refl) a ha).
-        + intros f' hf'.
-          destruct (sys_frames _ _ _ _ _ _ hsys f' hf') as [(f & hf & ->) | (-> & cu & i & hst)].
-          * rewrite hfr in hf. exact (h2 f hf).
-          * intros a ha. apply stackExtendRegionSp_region in ha. rewrite (proj1 hst) in ha.
-            exact (hsp cu i hst a ha). }
-    destruct hw as (hso & hfr). destruct hC as (h1 & _ & h3).
-    split; [exact hso |]. split; [| split; [exact hfr |]].
+          by (unfold trustedStackRegion in *; rewrite hsr; exact h2).
+        apply (SameOutside_trans r m m1 m' hso).
+        apply (SameOutside_weaken _ _ _ _ (sys_writes r _ m1 m' _ _ hts1 hsp out hsys)).
+        intros a ha. apply orb_true_iff in ha. destruct ha as [ha | ha]; [exact ha |].
+        unfold topFrameStack in ha. rewrite hfr in ha.
+        destruct (viewThread m t).(trustedStack) as [| f rest] eqn:hts; [discriminate ha |].
+        exact (frame_stack r o m t f hok h1 ltac:(rewrite hts; left; reflexivity) a ha).
     - intros cu i hr. exact (h1 cu i (hev _ hr)).
-    - unfold trustedStackRegion in *. rewrite htsr. exact h3.
+    - unfold trustedStackRegion in *. rewrite htsr. exact h2.
   Qed.
 
   (* What it is. Take a thread t, with entry o in owns, in a memory m
@@ -294,24 +241,20 @@ Section EverWrites.
        below is GroupEverReachable (GroupEverReach.v). r has:
        1. every address in every unsealed cap the group can ever reach
           that has the Store permission;
-       2. for every thread in the group:
-          - for every frame on its trusted stack, the stack given to the
-            call the frame is for;
-          - every address of its trusted stack;
+       2. for every thread in the group, every address of its trusted
+          stack;
        3. if the group has external events, every address of device
           memory, which an event writes directly, without a cap, and of
           spill memory, which an event may change in any way.
        r may have more addresses than these.
 
-       The reasons for 1 and 2 are given at ContainsEverWritable, which
-       says the same of one thread. *)
+       1 and 2 are those of ContainsEverWritable, for all the threads in
+       the group taken together. *)
     Definition ContainsGroupWritable (r : Addr -> bool) (s : State) : Prop :=
       (forall cu i, GroupEverReachable G s (Unsealed cu i) -> hasPerm i Perm.Store ->
                     SubsetB i.(addrs) r) /\
       (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
-         (forall f, In f (viewThread s.(mem) t).(trustedStack) ->
-                    SubsetB (stackExtendRegionSp f.(saved).(stackPtr)) r) /\
-         SubsetB (trustedStackRegion t) r) /\
+                   SubsetB (trustedStackRegion t) r) /\
       (HasEvents G -> SubsetB deviceMem r /\ SubsetB spillMem r).
 
     (* One step of the group changes memory only at addresses in r, and
@@ -324,9 +267,7 @@ Section EverWrites.
       pose proof (GroupEverReachable_step owns layoutOk execValid sysValid extValid G l s s' hinv hg hstep) as hev.
       assert (hgoal : SameOutside s.(mem) s'.(mem) r /\
         forall n t, G (StepOfThread n) -> nth_error s'.(threads) n = Some t ->
-         (forall f, In f (viewThread s'.(mem) t).(trustedStack) ->
-                    SubsetB (stackExtendRegionSp f.(saved).(stackPtr)) r) /\
-         SubsetB (trustedStackRegion t) r).
+                    SubsetB (trustedStackRegion t) r).
       { destruct l as [n | e].
         - pose proof hstep as (pre & t & t' & post & hl & hs & hst & hs').
           assert (hn : nth_error s.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
@@ -339,7 +280,7 @@ Section EverWrites.
           split; [exact hso |]. intros k tk hgk hnk. destruct (Nat.eq_dec k n) as [-> | hk].
           + rewrite hs', <- hl, nth_error_here in hnk. injection hnk as <-. exact hC'.
           + destruct (other_view owns layoutOk execValid sysValid n s s' k tk hinv hstep hk hnk)
-              as [hnk0 hv]. rewrite hv. exact (h2 k tk hgk hnk0).
+              as [hnk0 _]. exact (h2 k tk hgk hnk0).
         - destruct hstep as (hthr & hext).
           assert (hE : HasEvents G) by (exists e; exact hg).
           destruct (h3 hE) as [hd hsp].
@@ -351,15 +292,7 @@ Section EverWrites.
             apply (SameOutside_trans r _ m2).
             * exact (SameOutside_weaken _ _ _ _ hdev hd).
             * exact (SameOutside_weaken _ _ _ _ hspill hsp).
-          + intros k tk hgk hnk. rewrite hthr in hnk.
-            destruct (nth_ok owns s k tk hinv hnk) as (_ & ok & _ & _ & _ & hno & hokk).
-            assert (hv : viewThread s'.(mem) tk = viewThread s.(mem) tk).
-            { apply (viewLocal _ layoutOk).
-              apply (SameBytesTags_trustedStackRegion ok tk _ _ (proj1 hokk)).
-              apply (external_same_on owns layoutOk extValid s s' ok (proj1 hinv) (proj1 (proj2 hinv))
-                       (nth_error_In _ _ hno)).
-              split; [exact hthr | exists e; exact hext]. }
-            rewrite hv. exact (h2 k tk hgk hnk). }
+          + intros k tk hgk hnk. rewrite hthr in hnk. exact (h2 k tk hgk hnk). }
       destruct hgoal as (hso & hthr).
       split; [exact hso |]. split; [| split; [exact hthr | exact h3]].
       intros cu i hr. exact (h1 cu i (hev _ hr)).
@@ -421,12 +354,8 @@ Section EverWrites.
         + apply (hown n o hg hn). unfold threadMemOf. rewrite h. reflexivity.
         + exact (hsh a h).
       - intros n t hg hn. destruct (nth_ok owns s n t hinv hn) as (pre & o & post & _ & _ & hno & hok).
-        split.
-        + intros f hf a ha. apply (hown n o hg hno).
-          destruct (proj1 (Forall_forall _ _) (proj2 (proj2 hok)) f hf) as (_ & _ & _ & hsub).
-          unfold threadMemOf. rewrite (hsub a (stackExtendRegionSp_region _ _ ha)). reflexivity.
-        + rewrite (trustedStackRegion_owns owns o t _ hok). intros a ha.
-          apply (hown n o hg hno). apply trustedStack_sub. exact ha.
+        rewrite (trustedStackRegion_owns owns o t _ hok). intros a ha.
+        apply (hown n o hg hno). apply trustedStack_sub. exact ha.
       - intros hE. split; [| exact (hsp hE)].
         intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
     Qed.

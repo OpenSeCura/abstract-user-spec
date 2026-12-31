@@ -253,9 +253,9 @@ Section ThreadInvariant.
           satisfies CapOk S.
        2. The callee compartment's code cap satisfies CapOk S.
        3. The callee compartment's globals cap satisfies CapOk S.
-       4. Every address in the caller's saved stack pointer is in S. (If
-          the saved stack pointer is not an unsealed cap, it has no
-          addresses and this says nothing.)
+       4. Every address in the caller's saved stack pointer is in S.
+       5. The caller's saved stack pointer is a stack cap (StackCap): an
+          unsealed cap with the permissions of a stack, among them Store.
 
        What it is for. A frame is stored in the trusted stack, which
        MemOk does not constrain. No thread can load from the trusted
@@ -279,6 +279,12 @@ Section ThreadInvariant.
          the thread's own stack, so the zeroing touches no other
          thread's memory. This is what thread_isolation needs for
          returns.
+       - Condition 5 says the caller could itself write that stack. It
+         holds because only a compartment call pushes a frame, and a
+         call is made only if the caller's stack pointer is a stack cap.
+         It is what lets EverWrites.v say that a thread changes only its
+         trusted stack and the memory it can ever reach with the Store
+         permission.
 
        Condition 4 is stronger than condition 1 for the stack pointer:
        condition 1 alone would allow the saved stack pointer to have
@@ -287,7 +293,8 @@ Section ThreadInvariant.
       (forall c, In (inl c) (savedList f.(saved)) -> CapOk S c) /\
         CapOk S f.(callee).(code) /\
         CapOk S f.(callee).(globals) /\
-        SubsetB (region f.(saved).(stackPtr)) S.
+        SubsetB (region f.(saved).(stackPtr)) S /\
+        exists cu i, StackCap f.(saved).(stackPtr) cu i.
 
     (* What it is. PcOk S x says of the program counter x:
        - if x is a cap and not a handle, its CapInfo satisfies InfoOk S

@@ -239,8 +239,9 @@ Section ThreadInvariantPreserved.
     (forall c, In (inl c) (savedList sv) -> CapOk S c) ->
     CapOk S comp.(code) -> CapOk S comp.(globals) ->
     SubsetB (region sv.(stackPtr)) S ->
+    (exists cu i, StackCap sv.(stackPtr) cu i) ->
     FrameOk S {| saved := sv; callee := comp; faults := n; handling := b |}.
-  Proof. intros h1 h2 h3 h4. exact (conj h1 (conj h2 (conj h3 h4))). Qed.
+  Proof. intros h1 h2 h3 h4 h5. exact (conj h1 (conj h2 (conj h3 (conj h4 h5)))). Qed.
 
   Lemma IsRetToken_ok o x : In o owns -> IsRetToken x -> ValOk (stackOf o) x.
   Proof.
@@ -441,7 +442,8 @@ Section ThreadInvariantPreserved.
       - apply (Enter_ViewOk o v v' comp _ _ hin hent hcode hglob); [|exact hsp'].
         apply Forall_keepFirstZeroRest. exact hvargs.
       - rewrite hts'. constructor; [|exact hframes].
-        apply FrameOk_mk; auto. apply Forall_ValOk_iff. exact hsv.
+        apply FrameOk_mk; auto; [apply Forall_ValOk_iff; exact hsv |].
+        destruct hcs as (cu & i & _ & _ & hstk & _). exists cu, i. exact hstk.
     Qed.
 
     Lemma sysCallFail_ok e : SysCallFail trustedStackMem m v m' v' e -> Good.
@@ -469,7 +471,7 @@ Section ThreadInvariantPreserved.
       destruct hstk as [hspeq _]. destruct hle as [hle _].
       assert (hspok : ValOk (stackOf o) v'.(regContext).(crossCompartmentSaves).(stackPtr)).
       { rewrite hsp'. apply ValOk_inl. exact (CapOk_le _ cu i cu' i' hle (hsp _ hspeq)). }
-      destruct hf as (hsaved & hcode & hglob & hsub).
+      destruct hf as (hsaved & hcode & hglob & hsub & hstkf).
       split.
       - apply (Enter_ViewOk o v v' _ _ _ hin hent hcode hglob); [|exact hspok].
         apply Forall_withPrefix.
@@ -486,7 +488,7 @@ Section ThreadInvariantPreserved.
       pose proof (frame_saved f hf) as hsaved.
       destruct (savedList_inv _ _ hsaved) as (hfsp & _).
       destruct (CalleeStack_ok _ _ _ hfsp hcs) as [hsp' _].
-      destruct hf as (hsv & hcode & hglob & hsub).
+      destruct hf as (hsv & hcode & hglob & hsub & hstkf).
       split.
       - apply (Enter_ViewOk o v v' _ _ _ hin hent hcode hglob); [|exact hsp'].
         apply Forall_withPrefix.
@@ -513,7 +515,7 @@ Section ThreadInvariantPreserved.
       { intros x hx.
         destruct (contextLocal _ layoutOk m _ _ ctx hrc x hx) as (ca & hcov & hrd).
         exact (MemOk_covered owns o m _ ca x (capsizePos _ layoutOk) hin hmem iOk hnosys_i hcov hrd). }
-      destruct hf as (hsaved & hcode & hglob & hsub).
+      destruct hf as (hsaved & hcode & hglob & hsub & hstkf).
       destruct hregs as (hregSv & hregAr & hregSc).
       split.
       - split; [|split; [|split]].
@@ -587,7 +589,7 @@ Section ThreadInvariantPreserved.
       Good.
     Proof.
       intros hh hargs (f & rest & hts & hts').
-      destruct (top_frame f rest hts) as [(h1 & h2 & h3 & h4) hrest].
+      destruct (top_frame f rest hts) as [(h1 & h2 & h3 & h4 & h5) hrest].
       apply (helper_ok hh hargs).
       rewrite hts'. constructor; [apply FrameOk_mk; assumption | exact hrest].
     Qed.
