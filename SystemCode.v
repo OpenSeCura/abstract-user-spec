@@ -84,7 +84,7 @@ Section SystemCode.
            and the system's code is shared *)
         pose proof (exec_ThreadOk owns layoutOk execValid o g m t g1 m1 t1 _ hown hin hmem hok hex)
           as hok1.
-        apply (SameOutside_SameOn (ownB o) sysCode m1 m'
+        apply (SameOutside_SameOn (threadMemOf o) sysCode m1 m'
                  (sys_same_outside owns o t1 m1 m' _ out hok1 hsys) (sysCodeWhole _ layoutOk)).
         intros a ha. exact (proj2 (sysCodeShared _ layoutOk a ha) o hin).
   Qed.
@@ -123,7 +123,7 @@ Section SystemCode.
     apply (thread_confidentiality_reachable owns layoutOk execValid sysValid
              (visibleExceptSysCode o) (visibleExceptSysCode o)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
-    unfold ContainsReadable, heldForExec. rewrite hpc.
+    unfold DependsOn, heldForExec. rewrite hpc.
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
     assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c -> isHandle c = false ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
@@ -131,7 +131,7 @@ Section SystemCode.
       pose proof (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall c hr hh)
         as [hcok _].
       destruct (okAddrs _ _ _ hcok a ha) as [h | h].
-      - apply own_visible. unfold ownB. rewrite h. reflexivity.
+      - apply threadMemOf_visible. unfold threadMemOf. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec owns a) h). apply orb_true_r. }
     assert (hun : forall cu i, ReachableCap mA (heldAllRegs (viewThread mA t)) (Unsealed cu i) ->
                                SubsetB i.(addrs) (visibleExceptSysCode o)).
@@ -149,7 +149,7 @@ Section SystemCode.
     assert (hts : SubsetB (trustedStackRegion t) (visibleExceptSysCode o)).
     { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha. unfold visibleExceptSysCode.
       pose proof (trustedStack_sub o a ha) as hoa.
-      rewrite (own_visible owns o a hoa). cbn.
+      rewrite (threadMemOf_visible owns o a hoa). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       rewrite (proj2 (sysCodeShared _ layoutOk a es) o hin) in hoa. discriminate. }
     split; [| split; [| split; [| split]]].

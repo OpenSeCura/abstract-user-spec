@@ -62,7 +62,7 @@ Section ReadOnly.
         * exact (exec_readOnly o _ _ t _ m1 t1 _ hin hmem hok hex).
         * pose proof (exec_ThreadOk owns layoutOk execValid o _ _ t _ m1 t1 _ hown hin hmem hok hex)
             as hok1.
-          apply (SameOutside_SameOn (ownB o) readOnlyMem m1 m'
+          apply (SameOutside_SameOn (threadMemOf o) readOnlyMem m1 m'
                    (sys_same_outside owns o t1 m1 m' _ out hok1 hsys) (readOnlyWhole _ layoutOk)).
           intros a ha. exact (proj2 (readOnlyShared _ layoutOk a ha) o hin).
     - destruct hext as (_ & e & hext).

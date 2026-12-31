@@ -98,6 +98,18 @@ Class SystemParams `{CapDecode} := {
        context (as opposed to unwinding) *)
     isInstall : Bytes -> bool;
 
+    (* CanPoint i a: a cap with authority i can have its cursor at a and
+       still be a program counter. Used when a fault handler chooses the
+       address at which to resume (SysInstall).
+
+       This is not "a is in bounds". With compressed bounds, a cap can
+       have its cursor somewhat outside its bounds (representability region)
+       and still be a cap: then a program counter with that address is one, 
+       and the next instruction fetch faults. An address that is too far
+       outside, or one that no instruction can be at (in CHERIoT, an odd one),
+       is one that it cannot have. *)
+    CanPoint : CapInfo -> Addr -> Prop;
+
     (* The number some bytes stand for, and the bytes for a number and
        for a yes or no answer. Used by the helper functions. *)
     bytesToNat : Bytes -> nat;
@@ -816,17 +828,22 @@ Section Machine.
        corresponding register of attRegs i ctx.(faultRegs) (RegsLe:
        implementations with compressed permissions may attenuate
        strictly more than attRegs). The program counter is rebuilt from
-       the compartment's code. The handler chooses its address, and it
-       may be one that a cap for the code cannot have: with compressed
-       bounds, one too far outside them, or one that instructions
-       cannot be at. Then the program counter is not a cap, and the
-       thread's next step is a fault. *)
+       the compartment's code (a cap with authority iCode). The handler
+       chooses its address:
+       - if a cap for the code can have that address (CanPoint), the
+         program counter is that cap. The system may not refuse;
+       - if not, the program counter is not a cap, and the thread's next
+         step is a fault. *)
     Definition SysInstall (f : Frame) (rest : list Frame) : Prop :=
       exists cu i ctx,
         CanInstall cu i ctx /\
           RegsLe v'.(regContext) (attRegs i ctx.(faultRegs)) /\
-          (EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc) \/
-             exists b, v'.(pcc) = inr b) /\
+          (exists cuCode iCode,
+              f.(callee).(code) = Unsealed cuCode iCode /\
+                ((CanPoint iCode ctx.(faultPc) /\
+                    EnterAt f.(callee).(code) ctx.(faultPc) v'.(pcc)) \/
+                 (~ CanPoint iCode ctx.(faultPc) /\
+                    exists b, v'.(pcc) = inr b))) /\
           v'.(trustedStack) =
             {| saved := f.(saved); callee := f.(callee);
                faults := S f.(faults); handling := false |} :: rest /\

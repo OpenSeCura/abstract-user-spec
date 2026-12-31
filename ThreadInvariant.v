@@ -65,7 +65,7 @@ Section ThreadInvariant.
   Definition stackOf (o : ThreadOwns) : Addr -> bool := region (inl o.(wholeStackCap)).
   Definition trustedStackOf (o : ThreadOwns) : Addr -> bool :=
     fun a => region (inl o.(trustedStackCap)) a && negb (spillMem a).
-  Definition ownB (o : ThreadOwns) : Addr -> bool :=
+  Definition threadMemOf (o : ThreadOwns) : Addr -> bool :=
     fun a => stackOf o a || trustedStackOf o a.
 
   (* The CapInfo of a cap, whether it is sealed or not *)
@@ -98,7 +98,7 @@ Section ThreadInvariant.
        memory, so it is where threads can pass caps to each other. The
        conditions below are about what may be stored there. *)
     Definition SharedAddr (a : Addr) : Prop :=
-      spillMem a = false /\ forall o, In o owns -> ownB o a = false.
+      spillMem a = false /\ forall o, In o owns -> threadMemOf o a = false.
 
     (* What it is. S is either one thread's stack or nothing.
        i is a CapInfo such that
@@ -374,7 +374,7 @@ Section ThreadInvariant.
         (forall pre o post,
             owns = pre ++ o :: post ->
             forall o', In o' (pre ++ post) ->
-                       forall a, ownB o a = true -> ownB o' a = true -> False).
+                       forall a, threadMemOf o a = true -> threadMemOf o' a = true -> False).
 
     (* What it is. The invariant of a state s:
        1. OwnsOk: the threads' memories do not overlap.
@@ -687,7 +687,7 @@ Section ThreadInvariant.
       - intros a h. right. destruct (okAddrs _ _ hok a h) as [e | e]; [discriminate e | exact e].
       - intros a h hS. exfalso.
         destruct (okAddrs _ _ hok a h) as [e | e]; [discriminate e |].
-        pose proof (proj2 e o hin) as e'. unfold ownB in e'. rewrite hS in e'. discriminate.
+        pose proof (proj2 e o hin) as e'. unfold threadMemOf in e'. rewrite hS in e'. discriminate.
       - intros h a ha. exfalso. pose proof (okStoreLocal _ _ hok h a ha) as e. discriminate e.
       - exact (okReadOnly _ _ hok).
       - exact (okSystemKey _ _ hok).

@@ -26,14 +26,18 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    It does not say the step does not read it. This file says that.
 
    The theorems, in the order they appear, after the helper lemmas:
-   - thread_confidentiality_reachable: a step depends only on the
-     memory the thread may read (ContainsReadable). It is the main one.
+   - thread_confidentiality_reachable: a step depends only on the memory
+     that the thread may load from or fetch instructions from, or that
+     the system reads for it (DependsOn). It is the main one.
    - thread_step_writes: a step changes only the memory the thread may
      write (ContainsWritable) and the stack given to the innermost call.
-   - thread_confidentiality: the first theorem, with the memory the
-     thread may read replaced by everything visible to the thread
-     (visibleTo). Unlike
-     the first, it can be applied step after step.
+     (EverWrites.v has versions for any number of steps.)
+   - thread_confidentiality: the first theorem, with that memory
+     replaced by everything visible to the thread (visibleTo). Unlike
+     the first, it can be applied step after step. (EverReach.v has a
+     version of the first for any number of steps of one thread, and
+     GroupEverReach.v for any number of steps of several threads and
+     external events.)
    - thread_confidentiality_based_on_ThreadInvariant: the same as
      thread_confidentiality, stated on whole state invariants;
    - thread_step_writes_based_on_ThreadInvariant: the same as
@@ -62,7 +66,7 @@ Section ThreadConfidentiality.
 
   (* The address a is shared: SharedAddr, as a bool *)
   Definition sharedBool (a : Addr) : bool :=
-    negb (spillMem a) && forallb (fun o => negb (ownB o a)) owns.
+    negb (spillMem a) && forallb (fun o => negb (threadMemOf o a)) owns.
 
   (* What it is. The addresses visible to the thread with entry o in
      owns:
@@ -78,7 +82,7 @@ Section ThreadConfidentiality.
      What it is for. thread_confidentiality says a step of the thread
      depends only on memory at visible addresses. *)
   Definition visibleTo (o : ThreadOwns) : Addr -> bool :=
-    fun a => ownB o a || sharedBool a.
+    fun a => threadMemOf o a || sharedBool a.
 
   (* ---------------------------------------------------------------- *)
   (* Helpers                                                           *)
@@ -97,15 +101,15 @@ Section ThreadConfidentiality.
     intros hown a b hab. apply eq_true_iff_eq. rewrite !sharedBool_spec. unfold SharedAddr.
     rewrite (spillWhole _ layoutOk a b hab). split.
     - intros [h1 h2]. split; [exact h1 |]. intros o hin.
-      rewrite <- (WholeCells_ownB owns o hown hin a b hab). exact (h2 o hin).
+      rewrite <- (WholeCells_threadMemOf owns o hown hin a b hab). exact (h2 o hin).
     - intros [h1 h2]. split; [exact h1 |]. intros o hin.
-      rewrite (WholeCells_ownB owns o hown hin a b hab). exact (h2 o hin).
+      rewrite (WholeCells_threadMemOf owns o hown hin a b hab). exact (h2 o hin).
   Qed.
 
-  Lemma sharedBool_not_own o a : In o owns -> sharedBool a = true -> ownB o a = false.
+  Lemma sharedBool_not_own o a : In o owns -> sharedBool a = true -> threadMemOf o a = false.
   Proof. intros hin h. apply sharedBool_spec in h. exact (proj2 h o hin). Qed.
 
-  Lemma own_visible o a : ownB o a = true -> visibleTo o a = true.
+  Lemma threadMemOf_visible o a : threadMemOf o a = true -> visibleTo o a = true.
   Proof. intros h. unfold visibleTo. rewrite h. reflexivity. Qed.
 
   Lemma SameOutside_trans R m1 m2 m3 :
@@ -169,16 +173,19 @@ Section ThreadConfidentiality.
   (* ---------------------------------------------------------------- *)
 
   (* What it is. The sets of addresses rb and rt contain what a step of
-     thread t in memory m may read: rb the bytes, rt the tags. "Can
-     reach" below is ReachableCap, from the caps in the thread's
-     registers and its program counter.
+     thread t in memory m may depend on: rb the bytes, rt the tags.
+     These are what the step may load, what it may fetch as
+     instructions, and what the system reads for it. "Can reach" below
+     is ReachableCap, from the caps in the thread's registers and its
+     program counter.
      1. rb has every address in every unsealed cap the thread can reach
-        that has the Load permission. An instruction reads bytes there.
+        that has the Load permission. An instruction loads bytes there.
      2. rb has every address in the program counter, if it can be
         fetched through (Fetchable). The instruction is fetched from
-        there.
+        there. The thread does not get these bytes in a register, but
+        what the step does depends on them.
      3. rt has every address in every unsealed cap the thread can reach
-        that has the Load and LoadCap permissions. An instruction reads
+        that has the Load and LoadCap permissions. An instruction loads
         tags there.
      4. rb and rt have every address in every cap the thread can reach
         that is sealed with the export key. On a compartment call the
@@ -194,11 +201,12 @@ Section ThreadConfidentiality.
 
      Not required: addresses in a cap without the Load permission, and
      addresses in a sentry or in a cap sealed with a key the thread
-     cannot unseal with. Nothing is read through those in this step.
+     cannot unseal with. Nothing is loaded or fetched through those in
+     this step.
 
      What it is for. It is the memory a step of the thread may depend
      on (thread_confidentiality_reachable). *)
-  Definition ContainsReadable (rb rt : Addr -> bool) (m : Memory) (t : Thread) : Prop :=
+  Definition DependsOn (rb rt : Addr -> bool) (m : Memory) (t : Thread) : Prop :=
     (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i) ->
                   hasPerm i Perm.Load -> SubsetB i.(addrs) rb) /\
       (Fetchable (viewThread m t).(pcc) ->
@@ -212,7 +220,7 @@ Section ThreadConfidentiality.
   Lemma exec_transfer rb rt g mA mB t g1 m1 t1 out :
     (pcInSysCode (viewThread mA t).(pcc) = false ->
      pcHasSystem (viewThread mA t).(pcc) = false) ->
-    ContainsReadable rb rt mA t -> SameBytesTags rb rt mA mB ->
+    DependsOn rb rt mA t -> SameBytesTags rb rt mA mB ->
     exec g mA t = (g1, m1, t1, out) ->
     exists n1, exec g mB t = (g1, n1, t1, out) /\ SameBytesTags rb rt m1 n1.
   Proof.
@@ -231,7 +239,7 @@ Section ThreadConfidentiality.
   Lemma after_exec_readable rb rt g m t g1 m1 t1 out :
     (pcInSysCode (viewThread m t).(pcc) = false ->
      pcHasSystem (viewThread m t).(pcc) = false) ->
-    ContainsReadable rb rt m t -> exec g m t = (g1, m1, t1, out) ->
+    DependsOn rb rt m t -> exec g m t = (g1, m1, t1, out) ->
     (SubsetB (trustedStackRegion t1) rb /\ SubsetB (trustedStackRegion t1) rt) /\
       forall cu i,
         StackCap (viewThread m1 t1).(regContext).(crossCompartmentSaves).(stackPtr) cu i ->
@@ -353,11 +361,10 @@ Section ThreadConfidentiality.
   (* Confidentiality                                                   *)
   (* ---------------------------------------------------------------- *)
 
-  (* What it is. Take a thread t whose program counter does not have
-     the System permission outside sysCode, and two sets of addresses
-     rb and rt
-     that contain what a step of the thread may read in memory mA: rb
-     the bytes, rt the tags (ContainsReadable rb rt mA t). Take another
+  (* What it is. Take a thread t whose program counter does not have the
+     System permission outside sysCode, and two sets of addresses rb and
+     rt that contain what a step of the thread may depend on in memory
+     mA: rb the bytes, rt the tags (DependsOn rb rt mA t). Take another
      memory mB that agrees with mA on the bytes at rb and the tags at rt
      (SameBytesTags). It may differ in any way elsewhere.
 
@@ -370,10 +377,10 @@ Section ThreadConfidentiality.
      rt.
 
      What it is for. It says a step of a thread depends only on its
-     registers and on the memory it may read: bytes through a cap with
-     the Load permission, tags through a cap with Load and LoadCap, the
-     instruction through the program counter, and what the system
-     reads for it (its trusted stack, its stack, the export table). In
+     registers and on some of the memory: bytes through a cap with the
+     Load permission, tags through a cap with Load and LoadCap, the
+     instruction through the program counter, and what the system reads
+     for it (its trusted stack, its stack, the export table). In
      particular a step does not depend on:
      - memory in a cap the thread has without the Load permission (for
        example a write-only cap);
@@ -391,26 +398,32 @@ Section ThreadConfidentiality.
      being all the addresses visible to the thread.
 
      What it does not say:
-     - It is about one step, and it cannot always be repeated. After the
-       step, the thread may be able to read addresses that are not in rb
-       or rt: a compartment call makes the callee's code and globals
-       reachable, a return makes the caller's registers reachable again,
-       and a jump to a sentry makes the code the sentry seals reachable. The
-       conclusion says mA' and mB' agree at rb and rt. It does not say
-       they agree on the newly readable addresses, and they need not:
-       those addresses were outside rb and rt, where mA and mB may
-       differ. To apply the theorem to the next step, agreement on the
-       newly readable memory must come from elsewhere.
-     - rb and rt are any sets that contain what may be read, so they may
-       be bigger. With bigger sets more is assumed (agreement on more
-       memory) and more is concluded.
+     - It is about one step, and it cannot always be repeated with the
+       same rb and rt. DependsOn is about what the thread can reach in
+       this step (ReachableCap). After the step, the next one may depend
+       on addresses that are not in rb or rt: a compartment call makes
+       the callee's code and globals reachable, a return makes the
+       caller's registers reachable again, and a jump to a sentry makes
+       the code the sentry seals reachable. The conclusion says mA' and
+       mB' agree at rb and rt. It does not say they agree on these new
+       addresses, and they need not: those addresses were outside rb and
+       rt, where mA and mB may differ. If DependsOn still holds of rb
+       and rt after the step, the theorem can be applied to the next
+       step. thread_run_confidentiality (EverReach.v) does this for any
+       number of steps of one thread: there rb and rt contain what the
+       thread can ever depend on (DependsOnEver), which also has what
+       the calls, returns and jumps above make reachable. That keeps
+       holding after each step of the thread.
+     - rb and rt are any sets that contain what the step may depend on,
+       so they may be bigger. With bigger sets more is assumed
+       (agreement on more memory) and more is concluded.
 
      A step has one result (exec and sys are functions), so the step
      from mB is the only one. *)
   Theorem thread_confidentiality_reachable rb rt t g mA mB g' mA' t' :
     (pcInSysCode (viewThread mA t).(pcc) = false ->
      pcHasSystem (viewThread mA t).(pcc) = false) ->
-    ContainsReadable rb rt mA t ->
+    DependsOn rb rt mA t ->
     SameBytesTags rb rt mA mB ->
     ThreadStep g mA t g' mA' t' ->
     exists mB', ThreadStep g mB t g' mB' t' /\ SameBytesTags rb rt mA' mB'.
@@ -493,16 +506,17 @@ Section ThreadConfidentiality.
       unfold topFrameStack in *. rewrite hfr in hso. exact hso.
   Qed.
 
-  (* Everything a step of a thread may read is visible to the thread *)
+  (* Everything a step of a thread may depend on is visible to the
+     thread *)
   Lemma visibleTo_readable o t mA :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
-    ContainsReadable (visibleTo o) (visibleTo o) mA t.
+    DependsOn (visibleTo o) (visibleTo o) mA t.
   Proof.
     intros hown hin hmem hok.
     assert (hinfo : forall i, InfoOk owns (stackOf o) i -> SubsetB i.(addrs) (visibleTo o)).
     { intros i hi a ha.
       destruct (okAddrs _ _ _ hi a ha) as [h | h].
-      - apply own_visible. unfold ownB. rewrite h. reflexivity.
+      - apply threadMemOf_visible. unfold threadMemOf. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec a) h). apply orb_true_r. }
     assert (hvis : forall c, ReachableCap mA (heldForExec (viewThread mA t)) c -> isHandle c = false ->
                              SubsetB (infoOf c).(addrs) (visibleTo o)).
@@ -511,7 +525,7 @@ Section ThreadConfidentiality.
                       (RegsOk_forExec owns _ _ (proj1 (proj2 hok))) c hr hh)). }
     assert (hts : SubsetB (trustedStackRegion t) (visibleTo o)).
     { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha.
-      apply own_visible. apply trustedStack_sub. exact ha. }
+      apply threadMemOf_visible. apply trustedStack_sub. exact ha. }
     split; [| split; [| split; [| split]]].
     - intros cu i hr _. exact (hvis _ hr eq_refl).
     - intros (cu & i & e & _). rewrite e. apply hinfo.
@@ -641,7 +655,7 @@ Section ThreadConfidentiality.
   (* The addresses that are not in the stack or trusted stack of the
      thread with entry oj, and not in spill memory *)
   Definition outsideThread (oj : ThreadOwns) : Addr -> bool :=
-    fun a => negb (ownB oj a) && negb (spillMem a).
+    fun a => negb (threadMemOf oj a) && negb (spillMem a).
 
   Lemma split_other [A] (l p1 : list A) x q1 p2 y q2 :
     l = p1 ++ x :: q1 -> l = p2 ++ y :: q2 -> length p1 <> length p2 ->
@@ -661,10 +675,10 @@ Section ThreadConfidentiality.
     intros hown hsplit hin a ha. unfold outsideThread. apply andb_true_iff.
     unfold visibleTo in ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
     - split; apply negb_true_iff.
-      + destruct (ownB oj a) eqn:e; [| reflexivity].
+      + destruct (threadMemOf oj a) eqn:e; [| reflexivity].
         destruct (proj2 hown opre oj opost hsplit o hin a e ha).
       + destruct (spillMem a) eqn:e; [| reflexivity].
-        unfold ownB in ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
+        unfold threadMemOf in ha. apply orb_true_iff in ha. destruct ha as [ha | ha].
         * destruct (spillNotStack _ layoutOk a o e (others_In _ _ _ _ _ hsplit hin) ha).
         * unfold trustedStackOf in ha. rewrite e in ha. rewrite andb_false_r in ha. discriminate.
     - apply sharedBool_spec in ha. destruct ha as [hsp hall].
@@ -672,9 +686,9 @@ Section ThreadConfidentiality.
       exact (hall oj (this_In _ _ _ _ hsplit)).
   Qed.
 
-  Lemma ContainsReadable_sub rb rt rb' rt' m t :
+  Lemma DependsOn_sub rb rt rb' rt' m t :
     SubsetB rb rb' -> SubsetB rt rt' ->
-    ContainsReadable rb rt m t -> ContainsReadable rb' rt' m t.
+    DependsOn rb rt m t -> DependsOn rb' rt' m t.
   Proof.
     intros hb ht (h1 & h2 & h3 & h4 & h5). split; [| split; [| split; [| split]]].
     - intros cu i hr hp a ha. exact (hb a (h1 cu i hr hp a ha)).
@@ -707,7 +721,7 @@ Section ThreadConfidentiality.
     apply (thread_confidentiality_reachable (outsideThread oj) (outsideThread oj)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     pose proof (visible_outside opre oj opost o hown hsplit hin) as hsub.
-    apply (ContainsReadable_sub _ _ _ _ _ _ hsub hsub).
+    apply (DependsOn_sub _ _ _ _ _ _ hsub hsub).
     exact (visibleTo_readable o t mA hown (others_In _ _ _ _ _ hsplit hin) hmem hok).
   Qed.
 

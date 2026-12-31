@@ -44,14 +44,23 @@ of thread isolation, confidentiality and noninterference.
 - Thread isolation ([ThreadIsolation.v](ThreadIsolation.v)), with the
   invariant preserved ([ThreadInvariantPreserved.v](ThreadInvariantPreserved.v)).
 - Thread confidentiality and noninterference ([ThreadConfidentiality.v](ThreadConfidentiality.v)).
+- Confidentiality for any number of steps of one thread, in terms of the caps
+  it can ever reach ([EverReach.v](EverReach.v)), and the same for a group of
+  threads and external events ([GroupEverReach.v](GroupEverReach.v)).
+- Any number of steps change only the memory that the threads and external
+  events taking them can ever write, and never the registers, stack or trusted
+  stack of a thread that does not step ([EverWrites.v](EverWrites.v)).
 - System code is never changed or read ([SystemCode.v](SystemCode.v)).
 - Read-only memory is never changed ([ReadOnly.v](ReadOnly.v)).
 - Compartment call/return pass only the intended caps ([CompartmentCall.v](CompartmentCall.v)).
 
 ## Use of AI
 
-AI was used only to write the proofs. Humans wrote all the definitions, the
-model and the theorem statements.
+AI was used only to write the proofs, except in [EverReach.v](EverReach.v),
+[GroupEverReach.v](GroupEverReach.v) and [EverWrites.v](EverWrites.v), where it
+also wrote the definitions and theorem statements, which humans then reviewed
+extensively. Humans wrote all the other definitions, the model and the other
+theorem statements.
 
 ## Build
 

@@ -22,3 +22,6 @@ ThreadConfidentiality.v
 SystemCode.v
 ReadOnly.v
 CompartmentCall.v
+EverReach.v
+GroupEverReach.v
+EverWrites.v

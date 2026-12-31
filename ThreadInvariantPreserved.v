@@ -282,13 +282,13 @@ Section ThreadInvariantPreserved.
   (* An entry of owns whose stack meets o's memory is o *)
   Lemma same_owner pre o post o' b :
     OwnsOk owns -> owns = pre ++ o :: post -> In o' owns ->
-    ownB o b = true -> stackOf o' b = true -> o' = o.
+    threadMemOf o b = true -> stackOf o' b = true -> o' = o.
   Proof.
     intros [_ hdis] hsplit hin' hb hst.
     rewrite hsplit in hin'. apply in_app_or in hin'.
     assert (hoth : In o' (pre ++ post) -> o' = o).
     { intros h. exfalso. apply (hdis pre o post hsplit o' h b hb).
-      unfold ownB. rewrite hst. reflexivity. }
+      unfold threadMemOf. rewrite hst. reflexivity. }
     destruct hin' as [h | [h | h]].
     - apply hoth. apply in_or_app. left. exact h.
     - symmetry. exact h.
@@ -325,7 +325,7 @@ Section ThreadInvariantPreserved.
         { intros a ha hS. pose proof (okLocal _ _ _ dOk a ha hS) as e.
           destruct l.
           - pose proof (okStoreLocal _ _ _ iOk hl1 b hib) as hSb.
-            pose proof (proj2 hsh o hin) as hsh'. unfold ownB in hsh'. rewrite hSb in hsh'. discriminate.
+            pose proof (proj2 hsh o hin) as hsh'. unfold threadMemOf in hsh'. rewrite hSb in hsh'. discriminate.
           - congruence. }
         intros _. split; [| exact dSys]. constructor.
         * intros a ha. destruct (okAddrs _ _ _ dOk a ha) as [e | e]; [exfalso; eauto | right; exact e].
@@ -336,24 +336,24 @@ Section ThreadInvariantPreserved.
       + intros o' hin' hst. destruct (okAddrs _ _ _ iOk b hib) as [e | e].
         * assert (o' = o).
           { apply (same_owner pre o post o' b hown hn hin'); [|exact hst].
-            unfold ownB. rewrite e. reflexivity. }
+            unfold threadMemOf. rewrite e. reflexivity. }
           subst o'. exact (fun _ => conj dOk dSys).
-        * exfalso. pose proof (proj2 e o' hin') as e'. unfold ownB in e'. rewrite hst in e'. discriminate.
+        * exfalso. pose proof (proj2 e o' hin') as e'. unfold threadMemOf in e'. rewrite hst in e'. discriminate.
   Qed.
 
   (* A system transition keeps memory Ok *)
   Lemma sys_MemOk pre o post m t m' :
     OwnsOk owns -> owns = pre ++ o :: post -> MemOk m -> ThreadOk o t m ->
-    SameOutside m m' (ownB o) ->
+    SameOutside m m' (threadMemOf o) ->
     SysStores (trustedStackRegion t) m (viewThread m t) m' ->
     MemOk m'.
   Proof.
     intros hown hn hmem hok [hbytes htags] hstores ca d b hrd hb.
     pose proof (this_In _ _ _ _ hn) as hin.
-    destruct (existsb (ownB o) (capAddrBytes ca)) eqn:ex.
+    destruct (existsb (threadMemOf o) (capAddrBytes ca)) eqn:ex.
     - apply existsb_exists in ex. destruct ex as (a0 & ha0 & hown0).
-      assert (hbo : ownB o b = true).
-      { rewrite (WholeCells_ownB owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
+      assert (hbo : threadMemOf o b = true).
+      { rewrite (WholeCells_threadMemOf owns o hown hin b a0 (same_cell ca b a0 hb ha0)). exact hown0. }
       split.
       + intros [_ hsh] _. rewrite (hsh o hin) in hbo. discriminate.
       + intros o' hin' hst.
@@ -517,7 +517,7 @@ Section ThreadInvariantPreserved.
       destruct hregs as (hregSv & hregAr & hregSc).
       split.
       - split; [|split; [|split]].
-        + destruct hpc as [hpc | [b hpc]]; [exact (EnterAt_ok _ _ _ _ hcode hpc) |].
+        + destruct hpc as (_ & _ & _ & [[_ hpc] | [_ [b hpc]]]); [exact (EnterAt_ok _ _ _ _ hcode hpc) |].
           (* Plain bytes are not a cap *)
           rewrite hpc. apply PcOk_ValOk. intros c hc _. discriminate hc.
         + eapply Forall_ValLe; [exact (SavedLe_savedList _ _ hregSv) |].
@@ -752,7 +752,7 @@ Section ThreadInvariantPreserved.
         * specialize (hshared hmem). split.
           -- intros _ _. exact (extReachable_ok owns _ c layoutOk hmem hreach).
           -- intros o hin hst. exfalso. pose proof (proj2 hshared o hin) as hn.
-             unfold ownB in hn. rewrite hst in hn. discriminate.
+             unfold threadMemOf in hn. rewrite hst in hn. discriminate.
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
         pose proof (external_same_on owns layoutOk extValid s s' ok hown hmem hk hext) as hsame.
