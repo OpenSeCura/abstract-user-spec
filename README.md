@@ -41,6 +41,9 @@ of thread isolation, confidentiality and noninterference.
 
 ## Proven
 
+[MainTheorems.v](MainTheorems.v) lists the main theorems. They are proved in the
+files named below.
+
 - Thread isolation ([ThreadIsolation.v](ThreadIsolation.v)), with the
   invariant preserved ([ThreadInvariantPreserved.v](ThreadInvariantPreserved.v)).
 - Thread confidentiality and noninterference ([ThreadConfidentiality.v](ThreadConfidentiality.v)).
