@@ -234,7 +234,7 @@ Section EverWrites.
 
   Section Group.
     (* The group: the steps that may happen, as in GroupEverReach.v *)
-    Variable G : Label -> Prop.
+    Variable G : Label -> bool.
 
     (* What it is. The set of addresses r contains what the group may ever
        write by its own steps, starting in the state s. "Can ever reach"
@@ -254,21 +254,21 @@ Section EverWrites.
     Definition ContainsGroupWritable (r : Addr -> bool) (s : State) : Prop :=
       (forall cu i, GroupEverReachable G s (Unsealed cu i) -> hasPerm i Perm.Store ->
                     SubsetB i.(addrs) r) /\
-      (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+      (forall n t, G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
                    SubsetB (trustedStackRegion t) r) /\
       (forall d, HasDevice G d -> SubsetB (deviceMem d) r) /\
-      (G StepOfSpillMem -> SubsetB spillMem r).
+      (G StepOfSpillMem = true -> SubsetB spillMem r).
 
     (* One step of the group changes memory only at addresses in r, and
        afterwards r still contains what the group may ever write *)
     Lemma ContainsGroupWritable_step r l s s' :
-      ThreadInvariant owns s -> G l -> StepLabelled l s s' -> ContainsGroupWritable r s ->
+      ThreadInvariant owns s -> G l = true -> StepLabelled l s s' -> ContainsGroupWritable r s ->
       SameOutside s.(mem) s'.(mem) r /\ ContainsGroupWritable r s'.
     Proof.
       intros hinv hg hstep (h1 & h2 & h3 & h4).
       pose proof (GroupEverReachable_step owns layoutOk execValid sysValid deviceValid G l s s' hinv hg hstep) as hev.
       assert (hgoal : SameOutside s.(mem) s'.(mem) r /\
-        forall n t, G (StepOfThread n) -> nth_error s'.(threads) n = Some t ->
+        forall n t, G (StepOfThread n) = true -> nth_error s'.(threads) n = Some t ->
                     SubsetB (trustedStackRegion t) r).
       { destruct l as [n | d e |].
         - pose proof hstep as (pre & t & t' & post & hl & hs & hst & hs').
@@ -326,7 +326,7 @@ Section EverWrites.
        says when such steps do not matter. *)
     Theorem group_run_writes r ls s s' :
       ThreadInvariant owns s -> ContainsGroupWritable r s ->
-      (forall l, In l ls -> G l) -> Run ls s s' ->
+      (forall l, In l ls -> G l = true) -> Run ls s s' ->
       SameOutside s.(mem) s'.(mem) r.
     Proof.
       intros hinv hC hls hrun. revert hinv hC hls.
@@ -349,8 +349,8 @@ Section EverWrites.
     Lemma visible_ContainsGroupWritable r s :
       ThreadInvariant owns s ->
       (forall a, SharedAddr owns a -> r a = true) ->
-      (forall n o, G (StepOfThread n) -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
-      (G StepOfSpillMem -> SubsetB spillMem r) ->
+      (forall n o, G (StepOfThread n) = true -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
+      (G StepOfSpillMem = true -> SubsetB spillMem r) ->
       ContainsGroupWritable r s.
     Proof.
       intros hinv hsh hown hsp. split; [| split; [| split; [| exact hsp]]].

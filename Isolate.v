@@ -60,7 +60,7 @@ Section Isolate.
   Section Group.
     (* A group of threads and external events, as in GroupEverReach.v. It
        is used below with the isolate, and with everything outside it. *)
-    Variable G : Label -> Prop.
+    Variable G : Label -> bool.
 
     (* What it is. The set of addresses r contains every address where the
        group may ever store a cap by its own steps, starting in the state
@@ -80,10 +80,10 @@ Section Isolate.
     Definition ContainsCapStores (r : Addr -> bool) (s : State) : Prop :=
       (forall cu i, GroupEverReachable G s (Unsealed cu i) ->
          hasPerm i Perm.Store -> hasPerm i Perm.StoreCap -> SubsetB i.(addrs) r) /\
-      (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+      (forall n t, G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
          SubsetB (trustedStackRegion t) r) /\
       (forall d, HasDevice G d -> SubsetB (deviceMem d) r) /\
-      (G StepOfSpillMem -> SubsetB spillMem r).
+      (G StepOfSpillMem = true -> SubsetB spillMem r).
 
     (* What it is. The set of addresses r contains every address from which
        the group may ever load a cap by its own steps, starting in the
@@ -129,7 +129,7 @@ Section Isolate.
        is, after the step, in a cell with no address in r, was there
        before *)
     Lemma step_cap_cells r l s s' ca c :
-      ThreadInvariant owns s -> G l -> StepLabelled l s s' -> ContainsCapStores r s ->
+      ThreadInvariant owns s -> G l = true -> StepLabelled l s s' -> ContainsCapStores r s ->
       (forall a, In a (capAddrBytes ca) -> r a = false) ->
       readCap s'.(mem) ca = Some c -> readCap s.(mem) ca = Some c.
     Proof.
@@ -209,7 +209,7 @@ Section Isolate.
        reach in s. *)
     Lemma reach_kept r s s' :
       ContainsCapLoads r s ->
-      (forall n t, G (StepOfThread n) -> nth_error s'.(threads) n = Some t ->
+      (forall n t, G (StepOfThread n) = true -> nth_error s'.(threads) n = Some t ->
          nth_error s.(threads) n = Some t /\ viewThread s'.(mem) t = viewThread s.(mem) t) ->
       (forall ca a c, In a (capAddrBytes ca) -> r a = true ->
          readCap s'.(mem) ca = Some c -> readCap s.(mem) ca = Some c) ->
@@ -253,9 +253,9 @@ Section Isolate.
         (forall r, ContainsCapLoads r s -> ContainsCapLoads r s').
     Proof.
       intros hr hts.
-      assert (hts' : forall r, (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+      assert (hts' : forall r, (forall n t, G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
                                   SubsetB (trustedStackRegion t) r) ->
-                       forall n t, G (StepOfThread n) -> nth_error s'.(threads) n = Some t ->
+                       forall n t, G (StepOfThread n) = true -> nth_error s'.(threads) n = Some t ->
                          SubsetB (trustedStackRegion t) r).
       { intros r h n t' hg hn. destruct (hts n t' hn) as (t & hn0 & ->). exact (h n t hg hn0). }
       split; [| split]; intros r.
@@ -328,11 +328,14 @@ Section Isolate.
 
   (* The isolate: the threads and devices whose steps are in I, as in
      GroupEverReach.v *)
-  Variable I : Label -> Prop.
+  Variable I : Label -> bool.
 
   (* Everything else: the other threads, the other devices, and spill
      memory *)
-  Definition Outside (l : Label) : Prop := ~ I l.
+  Definition Outside (l : Label) : bool := negb (I l).
+
+  Lemma Outside_true l : Outside l = true <-> I l = false.
+  Proof. apply negb_true_iff. Qed.
 
   (* No cell has both an address in r and an address in r' *)
   Definition CellsApart (r r' : Addr -> bool) : Prop :=
@@ -377,7 +380,7 @@ Section Isolate.
        the data have no LoadCap permission, or the isolate's own caps to
        it have no StoreCap permission. *)
   Definition Isolate (rb rt : Addr -> bool) (s : State) : Prop :=
-    ~ I StepOfSpillMem /\
+    I StepOfSpillMem = false /\
     DependsOnEverGroup I rb rt s /\
     (exists w, ContainsGroupWritable Outside w s /\
        (forall a, w a = true -> rb a = true -> False) /\ CellsApart w rt) /\
@@ -390,7 +393,7 @@ Section Isolate.
        its program counter). *)
   Definition SameForIsolate (rb rt : Addr -> bool) (sA sB : State) : Prop :=
     SameBytesTags rb rt sA.(mem) sB.(mem) /\
-      forall n, I (StepOfThread n) -> nth_error sB.(threads) n = nth_error sA.(threads) n.
+      forall n, I (StepOfThread n) = true -> nth_error sB.(threads) n = nth_error sA.(threads) n.
 
   Lemma SameForIsolate_refl rb rt s : SameForIsolate rb rt s s.
   Proof. split; [split |]; reflexivity. Qed.
@@ -414,17 +417,17 @@ Section Isolate.
 
   (* A step from outside changes nothing that the isolate depends on *)
   Lemma outside_step_same rb rt l s s' :
-    ThreadInvariant owns s -> Isolate rb rt s -> ~ I l -> StepLabelled l s s' ->
+    ThreadInvariant owns s -> Isolate rb rt s -> I l = false -> StepLabelled l s s' ->
     SameForIsolate rb rt s s'.
   Proof.
     intros hinv (_ & _ & (w & hw & hb & ht) & _) hl hstep.
-    destruct (ContainsGroupWritable_step owns layoutOk execValid sysValid deviceValid Outside w l s s' hinv hl hstep hw)
+    destruct (ContainsGroupWritable_step owns layoutOk execValid sysValid deviceValid Outside w l s s' hinv (proj2 (Outside_true l) hl) hstep hw)
       as [[so1 so2] _].
     split; [split |].
     - intros a ha. apply so1. destruct (w a) eqn:e; [destruct (hb a e ha) | reflexivity].
     - intros ca (b & hin & hrt). apply so2. intros a ha.
       destruct (w a) eqn:e; [destruct (ht ca a b ha hin e hrt) | reflexivity].
-    - intros n hn. apply (not_stepped l s s' n hinv hstep). intros ->. exact (hl hn).
+    - intros n hn. apply (not_stepped l s s' n hinv hstep). congruence.
   Qed.
 
   (* What it is. Take a state s that satisfies ThreadInvariant and in
@@ -433,31 +436,31 @@ Section Isolate.
 
      What it is for. It is the induction step of isolate_run_from. *)
   Theorem Isolate_step rb rt l s s' :
-    ThreadInvariant owns s -> (I l \/ ~ I l) -> StepLabelled l s s' ->
+    ThreadInvariant owns s -> StepLabelled l s s' ->
     Isolate rb rt s -> Isolate rb rt s'.
   Proof.
-    intros hinv hdec hstep hisl. pose proof hisl as (hcs & hdep & (w & hw & hb & ht) & (st & ld & hst & hld & hap)).
+    intros hinv hstep hisl. pose proof hisl as (hcs & hdep & (w & hw & hb & ht) & (st & ld & hst & hld & hap)).
     pose proof (step_trusted_stacks l s s' hinv hstep) as hts.
     (* the group that did not take the step reaches no more than before *)
     assert (hkeep : (forall c, GroupEverReachable I s' c -> GroupEverReachable I s c) /\
                     (forall c, GroupEverReachable Outside s' c -> GroupEverReachable Outside s c)).
-    { destruct hdec as [hl | hl].
+    { destruct (I l) eqn:hl.
       - split; [exact (GroupEverReachable_step owns layoutOk execValid sysValid deviceValid I l s s' hinv hl hstep) |].
         apply (reach_kept Outside ld s s' hld).
         + intros n t hn hnth.
-          destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [intros ->; exact (hn hl) |].
+          destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [intros ->; apply Outside_true in hn; congruence |].
           rewrite h1 in hnth. split; [exact hnth | exact (h2 t hnth)].
         + intros ca a c ha hr. apply (step_cap_cells I st l s s' ca c hinv hl hstep hst).
           intros b hb'. destruct (st b) eqn:e; [destruct (hap ca b a hb' ha e hr) | reflexivity].
-      - split; [| exact (GroupEverReachable_step owns layoutOk execValid sysValid deviceValid Outside l s s' hinv hl hstep)].
+      - split; [| exact (GroupEverReachable_step owns layoutOk execValid sysValid deviceValid Outside l s s' hinv (proj2 (Outside_true l) hl) hstep)].
         pose proof hdep as (_ & d2 & d3 & _ & _ & d6).
         apply (reach_kept I rt s s').
         + split; [exact d2 |]. split; [intros cu i h; exact (proj2 (d3 cu i h)) | intros d h; exact (proj2 (d6 d h))].
         + intros n t hn hnth.
-          destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [intros ->; exact (hl hn) |].
+          destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [congruence |].
           rewrite h1 in hnth. split; [exact hnth | exact (h2 t hnth)].
         + intros ca a c ha hr hrd.
-          destruct (ContainsGroupWritable_step owns layoutOk execValid sysValid deviceValid Outside w l s s' hinv hl hstep hw)
+          destruct (ContainsGroupWritable_step owns layoutOk execValid sysValid deviceValid Outside w l s s' hinv (proj2 (Outside_true l) hl) hstep hw)
             as [[so1 so2] _].
           assert (hno : forall b, In b (capAddrBytes ca) -> w b = false).
           { intros b hb'. destruct (w b) eqn:e; [destruct (ht ca b a hb' ha e hr) | reflexivity]. }
@@ -467,7 +470,7 @@ Section Isolate.
     destruct (sets_kept I s s' hkI hts) as (_ & kst & _).
     destruct (sets_kept Outside s s' hkO hts) as (kw & _ & kld).
     split; [exact hcs |]. split; [| split].
-    - destruct hdec as [hl | hl].
+    - destruct (I l) eqn:hl.
       + exact (DependsOnEverGroup_step owns layoutOk execValid sysValid deviceValid I rb rt l s s' hinv hl hstep hdep).
       + destruct hdep as (d1 & d2 & d3 & d4 & d5 & d6).
         split; [intros cu i h; exact (d1 cu i (hkI _ h)) |].
@@ -475,7 +478,7 @@ Section Isolate.
         split; [intros cu i h; exact (d3 cu i (hkI _ h)) |].
         split; [| split; [intros cu i h; exact (d5 cu i (EverReachable_Exec _ _ _ _ hkI _ h)) | exact d6]].
         intros n t hn hnth.
-        destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [intros ->; exact (hl hn) |].
+        destruct (not_stepped l s s' n hinv hstep) as [h1 h2]; [congruence |].
         rewrite h1 in hnth. rewrite (h2 t hnth). exact (d4 n t hn hnth).
     - exists w. split; [exact (kw w hw) | split; [exact hb | exact ht]].
     - exists st, ld. split; [exact (kst st hst) | split; [exact (kld ld hld) | exact hap]].
@@ -504,17 +507,17 @@ Section Isolate.
   Inductive IsolateRun : list IsolateStep -> State -> State -> Prop :=
   | IRDone s : IsolateRun [] s s
   | IRIsolate l steps s s1 s' :
-      I l -> StepLabelled l s s1 -> IsolateRun steps s1 s' ->
+      I l = true -> StepLabelled l s s1 -> IsolateRun steps s1 s' ->
       IsolateRun ({| stepLabel := l; globalsBefore := s.(globalRegs); globalsAfter := s1.(globalRegs) |} :: steps) s s'
   | IROutside l steps s s1 s' :
-      ~ I l -> StepLabelled l s s1 -> IsolateRun steps s1 s' -> IsolateRun steps s s'.
+      I l = false -> StepLabelled l s s1 -> IsolateRun steps s1 s' -> IsolateRun steps s s'.
 
   Lemma Run_IsolateRun ls s s' :
-    (forall l, I l \/ ~ I l) -> Run ls s s' -> exists steps, IsolateRun steps s s'.
+    Run ls s s' -> exists steps, IsolateRun steps s s'.
   Proof.
-    intros hdec h. induction h as [s | l ls s s1 s' hstep _ (steps & ih)].
+    intros h. induction h as [s | l ls s s1 s' hstep _ (steps & ih)].
     - exists []. apply IRDone.
-    - destruct (hdec l) as [hl | hl]; eexists; [exact (IRIsolate _ _ _ _ _ hl hstep ih) | exact (IROutside _ _ _ _ _ hl hstep ih)].
+    - destruct (I l) eqn:hl; eexists; [exact (IRIsolate _ _ _ _ _ hl hstep ih) | exact (IROutside _ _ _ _ _ hl hstep ih)].
   Qed.
 
   (* A step of a thread or a device has one result *)
@@ -547,7 +550,7 @@ Section Isolate.
     exists s1, SameForIsolate rb rt sB s1 /\ ThreadInvariant owns s1 /\ Isolate rb rt s1 /\
       match steps with
       | [] => s1 = sB'
-      | x :: rest => I x.(stepLabel) /\ x.(globalsBefore) = s1.(globalRegs) /\
+      | x :: rest => I x.(stepLabel) = true /\ x.(globalsBefore) = s1.(globalRegs) /\
           exists s2, StepLabelled x.(stepLabel) s1 s2 /\ x.(globalsAfter) = s2.(globalRegs) /\ IsolateRun rest s2 sB'
       end.
   Proof.
@@ -557,7 +560,7 @@ Section Isolate.
       split; [exact hl |]. split; [reflexivity |]. exists s1. auto.
     - destruct ih as (s2 & h1 & h2).
       + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv (StepLabelled_Step _ _ _ hstep)).
-      + exact (Isolate_step rb rt l s s1 hinv (or_intror hl) hstep hisl).
+      + exact (Isolate_step rb rt l s s1 hinv hstep hisl).
       + exists s2. split; [| exact h2].
         exact (SameForIsolate_trans _ _ _ _ _ (outside_step_same rb rt l s s1 hinv hisl hl hstep) h1).
   Qed.
@@ -617,13 +620,13 @@ Section Isolate.
       pose proof hA1 as (hcs & hdep & _).
       destruct (group_step_confidentiality owns layoutOk execValid sysValid deviceValid I rb rt l a1 b1 a2 hiA1 hdep)
         as (b2' & hstB' & hg2 & hm2 & ht2); [split; [congruence | exact hs1] | exact hl | exact hstA |].
-      assert (hne : l <> StepOfSpillMem) by (intros ->; exact (hcs hl)).
+      assert (hne : l <> StepOfSpillMem) by congruence.
       pose proof (StepLabelled_functional l b1 b2' b2 hne hstB' hstB) as ->.
       destruct (ih stepsB a2 b2) as [-> hs2]; try assumption.
       + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hiA1 (StepLabelled_Step _ _ _ hstA)).
-      + exact (Isolate_step rb rt l a1 a2 hiA1 (or_introl hl) hstA hA1).
+      + exact (Isolate_step rb rt l a1 a2 hiA1 hstA hA1).
       + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hiB1 (StepLabelled_Step _ _ _ hstB)).
-      + exact (Isolate_step rb rt l b1 b2 hiB1 (or_introl hl) hstB hB1).
+      + exact (Isolate_step rb rt l b1 b2 hiB1 hstB hB1).
       + split; assumption.
       + split; [| exact hs2]. subst. rewrite hg2. reflexivity.
   Qed.

@@ -69,10 +69,10 @@ Section GroupEverReach.
      n-th thread (counting from 0) is in the group, StepOfDevice d e if
      the device d may step with the event e, and StepOfSpillMem if spill
      memory may step. *)
-  Variable G : Label -> Prop.
+  Variable G : Label -> bool.
 
   (* The device d is in the group: it may step with some event *)
-  Definition HasDevice (d : Device) : Prop := exists e, G (StepOfDevice d e).
+  Definition HasDevice (d : Device) : Prop := exists e, G (StepOfDevice d e) = true.
 
   (* ---------------------------------------------------------------- *)
   (* The caps a group can ever reach                                   *)
@@ -90,7 +90,7 @@ Section GroupEverReach.
      thread, and a sealed cap, in another, reach together what neither
      reaches alone. *)
   Definition GroupStart (s : State) (c : Cap) : Prop :=
-    (exists n t, G (StepOfThread n) /\ nth_error s.(threads) n = Some t /\
+    (exists n t, G (StepOfThread n) = true /\ nth_error s.(threads) n = Some t /\
                    StartOfEverReachable (viewThread s.(mem) t) c) \/
       (exists d, HasDevice d /\ deviceHeld d s.(mem) c).
 
@@ -105,7 +105,7 @@ Section GroupEverReach.
      group may have several threads. *)
   Definition GroupStack (S : Addr -> bool) : Prop :=
     S = noAddrs \/
-      exists n o, G (StepOfThread n) /\ nth_error owns n = Some o /\ S = stackOf o.
+      exists n o, G (StepOfThread n) = true /\ nth_error owns n = Some o /\ S = stackOf o.
 
   (* ---------------------------------------------------------------- *)
   (* Helpers                                                           *)
@@ -213,7 +213,7 @@ Section GroupEverReach.
   Lemma GroupEverReachable_addr s c a :
     ThreadInvariant owns s -> GroupEverReachable s c -> isHandle c = false ->
     (infoOf c).(addrs) a = true ->
-    (exists n o, G (StepOfThread n) /\ nth_error owns n = Some o /\ stackOf o a = true) \/
+    (exists n o, G (StepOfThread n) = true /\ nth_error owns n = Some o /\ stackOf o a = true) \/
       SharedAddr owns a.
   Proof.
     intros hinv h hh ha. destruct (GroupEverReachable_ok s hinv c h) as (S & hS & hc).
@@ -237,7 +237,7 @@ Section GroupEverReach.
 
   (* What one thread of the group can ever reach, the group can *)
   Lemma thread_in_group s n t c :
-    G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+    G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
     ThreadEverReachable s.(mem) t c -> GroupEverReachable s c.
   Proof.
     intros hg hn. apply EverReachable_origin. intros c' hc. left. exists n, t. auto.
@@ -275,7 +275,7 @@ Section GroupEverReach.
      What it is for. It is the induction step of
      group_run_confidentiality. *)
   Theorem GroupEverReachable_step l s s' :
-    ThreadInvariant owns s -> G l -> StepLabelled l s s' ->
+    ThreadInvariant owns s -> G l = true -> StepLabelled l s s' ->
     forall c, GroupEverReachable s' c -> GroupEverReachable s c.
   Proof.
     intros hinv hg hstep. pose proof hinv as (hown & hmem & _).
@@ -365,7 +365,7 @@ Section GroupEverReach.
        hasPerm i Perm.Load -> hasPerm i Perm.LoadCap -> SubsetB i.(addrs) rt) /\
     (forall cu i, GroupEverReachable s (Sealed (inr exportKey) cu i) ->
        SubsetB i.(addrs) rb /\ SubsetB i.(addrs) rt) /\
-    (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+    (forall n t, G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
        (Fetchable (viewThread s.(mem) t).(pcc) ->
         SubsetB (region (viewThread s.(mem) t).(pcc)) rb) /\
        SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt) /\
@@ -376,7 +376,7 @@ Section GroupEverReach.
   (* What the group may ever depend on has what each of its threads may
      ever depend on *)
   Lemma DependsOnEverGroup_thread rb rt s n t :
-    DependsOnEverGroup rb rt s -> G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
+    DependsOnEverGroup rb rt s -> G (StepOfThread n) = true -> nth_error s.(threads) n = Some t ->
     DependsOnEver rb rt s.(mem) t.
   Proof.
     intros (h1 & h2 & h3 & h4 & h5 & _) hg hn.
@@ -393,7 +393,7 @@ Section GroupEverReach.
   (* After a step of the group, rb and rt still contain what it may ever
      depend on *)
   Lemma DependsOnEverGroup_step rb rt l s s' :
-    ThreadInvariant owns s -> G l -> StepLabelled l s s' ->
+    ThreadInvariant owns s -> G l = true -> StepLabelled l s s' ->
     DependsOnEverGroup rb rt s -> DependsOnEverGroup rb rt s'.
   Proof.
     intros hinv hg hstep hC.
@@ -435,12 +435,12 @@ Section GroupEverReach.
   Definition SameForGroup (rb rt : Addr -> bool) (sA sB : State) : Prop :=
     sB.(globalRegs) = sA.(globalRegs) /\
       SameBytesTags rb rt sA.(mem) sB.(mem) /\
-      forall n, G (StepOfThread n) -> nth_error sB.(threads) n = nth_error sA.(threads) n.
+      forall n, G (StepOfThread n) = true -> nth_error sB.(threads) n = nth_error sA.(threads) n.
 
   (* One step of the group *)
   Lemma group_step_confidentiality rb rt l sA sB sA' :
     ThreadInvariant owns sA -> DependsOnEverGroup rb rt sA -> SameForGroup rb rt sA sB ->
-    G l -> StepLabelled l sA sA' ->
+    G l = true -> StepLabelled l sA sA' ->
     exists sB', StepLabelled l sB sB' /\ SameForGroup rb rt sA' sB'.
   Proof.
     intros hinv hC (hgr & hsame & hthr) hg hstep. destruct l as [n | d e |].
@@ -520,14 +520,14 @@ Section GroupEverReach.
     ThreadInvariant owns sA ->
     DependsOnEverGroup rb rt sA ->
     SameForGroup rb rt sA sB ->
-    (forall l, In l ls -> G l) ->
+    (forall l, In l ls -> G l = true) ->
     Run ls sA sA' ->
     exists sB', Run ls sB sB' /\ SameForGroup rb rt sA' sB'.
   Proof.
     intros hinv hC hsame hls hrun. revert sB hinv hC hsame hls.
     induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros sB hinv hC hsame hls.
     - exists sB. split; [apply RunDone | exact hsame].
-    - assert (hg : G l) by (apply hls; left; reflexivity).
+    - assert (hg : G l = true) by (apply hls; left; reflexivity).
       destruct (group_step_confidentiality rb rt l s sB s1 hinv hC hsame hg hstep) as (sB1 & hB & hsame1).
       destruct (ih sB1) as (sB' & hrunB & hsame').
       + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
@@ -547,7 +547,7 @@ Section GroupEverReach.
   Lemma visible_DependsOnEverGroup r s :
     ThreadInvariant owns s ->
     (forall a, SharedAddr owns a -> r a = true) ->
-    (forall n o, G (StepOfThread n) -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
+    (forall n o, G (StepOfThread n) = true -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
     DependsOnEverGroup r r s.
   Proof.
     intros hinv hsh hown.
@@ -624,7 +624,9 @@ Section NoninterferenceFromGroup.
   Proof.
     intros hs hinv (hthr & hg & hm) hnot hrun.
     destruct (split_to_nth _ _ _ hthr) as (hlt & hlen & hnth).
-    set (G := fun l : Label => l <> StepOfThread (length opre)).
+    set (G := fun l => match l with StepOfThread n => negb (n =? length opre) | _ => true end).
+    assert (hG : forall n, G (StepOfThread n) = true <-> n <> length opre)
+      by (intros n; cbn; rewrite negb_true_iff; apply Nat.eqb_neq).
     pose proof (proj1 hinv) as hown.
     destruct (group_run_confidentiality owns layoutOk execValid sysValid deviceValid G
                 (outsideThread oj) (outsideThread oj) ls sA sB sA' hinv)
@@ -632,14 +634,14 @@ Section NoninterferenceFromGroup.
     - apply (visible_DependsOnEverGroup owns layoutOk); [exact hinv | |].
       + intros a [h1 h2]. unfold outsideThread.
         rewrite h1, (h2 oj (this_In _ _ _ _ hs)). reflexivity.
-      + intros n o hgn hn a ha. unfold G in hgn.
+      + intros n o hgn hn a ha. apply hG in hgn.
         apply (visible_outside owns layoutOk opre oj opost o hown hs); [| apply threadMemOf_visible; exact ha].
-        rewrite hs in hn. apply (nth_other_In opre oj opost n o hn). congruence.
-    - split; [exact hg | split; [exact hm |]]. intros n hn. apply hnth. unfold G in hn. congruence.
-    - intros l hl ->. exact (hnot hl).
+        rewrite hs in hn. exact (nth_other_In opre oj opost n o hn hgn).
+    - split; [exact hg | split; [exact hm |]]. intros n hn. apply hnth. apply hG. exact hn.
+    - intros [n | d e |] hl; [| reflexivity | reflexivity]. apply hG. intros ->. exact (hnot hl).
     - exact hrun.
     - exists sB'. split; [exact hrB |]. split; [| split; [exact hg' | exact hm']].
       pose proof (run_length _ _ _ hrun). pose proof (run_length _ _ _ hrB).
-      apply nth_to_split; [lia | lia |]. intros k hk. apply hn'. unfold G. congruence.
+      apply nth_to_split; [lia | lia |]. intros k hk. apply hn'. apply hG. exact hk.
   Qed.
 End NoninterferenceFromGroup.
