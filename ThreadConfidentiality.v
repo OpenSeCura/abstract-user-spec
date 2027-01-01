@@ -22,32 +22,32 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
 (* Thread confidentiality: a step of a thread does not depend on memory
    that is hidden from the thread.
 
-   thread_isolation says a step does not change another thread's memory.
-   It does not say the step does not read it. This file says that.
+   thread_step_isolation says a step does not change another thread's
+   memory. It does not say the step does not read it. This file says that.
 
    The theorems, in the order they appear, after the helper lemmas:
-   - thread_confidentiality_reachable: a step depends only on the memory
-     that the thread may load from or fetch instructions from, or that
-     the system reads for it (DependsOn). It is the main one.
+   - thread_step_confidentiality_reachable: a step depends only on the
+     memory that the thread may load from or fetch instructions from, or
+     that the system reads for it (DependsOn). It is the main one.
    - thread_step_writes: a step changes only the memory the thread may
      write (ContainsWritable) and the stack given to the innermost call.
      (EverWrites.v has versions for any number of steps.)
-   - thread_confidentiality: the first theorem, with that memory
+   - thread_step_confidentiality: the first theorem, with that memory
      replaced by everything visible to the thread (visibleTo). Unlike
      the first, it can be applied step after step. (EverReach.v has a
      version of the first for any number of steps of one thread, and
      GroupEverReach.v for any number of steps of several threads and
      external events.)
-   - thread_confidentiality_based_on_ThreadInvariant: the same as
-     thread_confidentiality, stated on whole state invariants;
+   - thread_step_confidentiality_based_on_ThreadInvariant: the same as
+     thread_step_confidentiality, stated on whole state invariants;
    - thread_step_writes_based_on_ThreadInvariant: the same as
      thread_step_writes, stated on whole state invariants;
    - other_thread_not_read: a step of a thread does not depend on
      another thread's memory;
-   - external_confidentiality: an external event does not depend on a
+   - external_step_noninterference: an external event does not depend on a
      thread's state (its registers, its stack and its trusted stack);
-   - step_confidentiality: the two above as one theorem, for any step
-     that is not a step of that thread;
+   - thread_step_noninterference: the two above as one theorem, for any
+     step that is not a step of that thread;
    - thread_noninterference: the same for any number of steps. *)
 
 Section ThreadConfidentiality.
@@ -79,7 +79,7 @@ Section ThreadConfidentiality.
      Every other address is hidden from the thread: the stacks and
      trusted stacks of the other threads, and spill memory.
 
-     What it is for. thread_confidentiality says a step of the thread
+     What it is for. thread_step_confidentiality says a step of the thread
      depends only on memory at visible addresses. *)
   Definition visibleTo (o : ThreadOwns) : Addr -> bool :=
     fun a => threadMemOf o a || sharedBool a.
@@ -205,7 +205,7 @@ Section ThreadConfidentiality.
      this step.
 
      What it is for. It is the memory a step of the thread may depend
-     on (thread_confidentiality_reachable). *)
+     on (thread_step_confidentiality_reachable). *)
   Definition DependsOn (rb rt : Addr -> bool) (m : Memory) (t : Thread) : Prop :=
     (forall cu i, ReachableCap m (heldForExec (viewThread m t)) (Unsealed cu i) ->
                   hasPerm i Perm.Load -> SubsetB i.(addrs) rb) /\
@@ -394,7 +394,7 @@ Section ThreadConfidentiality.
      what is assumed of instructions (ExecValid), of system transitions
      (SysValid) and of the readers (LayoutOk).
 
-     thread_confidentiality below is this theorem with rb and rt both
+     thread_step_confidentiality below is this theorem with rb and rt both
      being all the addresses visible to the thread.
 
      What it does not say:
@@ -409,7 +409,7 @@ Section ThreadConfidentiality.
        addresses, and they need not: those addresses were outside rb and
        rt, where mA and mB may differ. If DependsOn still holds of rb
        and rt after the step, the theorem can be applied to the next
-       step. thread_run_confidentiality (EverReach.v) does this for any
+       step. thread_confidentiality (EverReach.v) does this for any
        number of steps of one thread: there rb and rt contain what the
        thread can ever depend on (DependsOnEver), which also has what
        the calls, returns and jumps above make reachable. That keeps
@@ -420,7 +420,7 @@ Section ThreadConfidentiality.
 
      A step has one result (exec and sys are functions), so the step
      from mB is the only one. *)
-  Theorem thread_confidentiality_reachable rb rt t g mA mB g' mA' t' :
+  Theorem thread_step_confidentiality_reachable rb rt t g mA mB g' mA' t' :
     (pcInSysCode (viewThread mA t).(pcc) = false ->
      pcHasSystem (viewThread mA t).(pcc) = false) ->
     DependsOn rb rt mA t ->
@@ -550,8 +550,8 @@ Section ThreadConfidentiality.
      memory mB' that agrees with mA' on the addresses visible to the
      thread.
 
-     It follows from thread_confidentiality_reachable with rb and rt both
-     visibleTo o.
+     It follows from thread_step_confidentiality_reachable with rb and rt
+     both visibleTo o.
      MemOk and ThreadOk are used for one thing: every address in every cap
      the thread can reach via heldForExec is in the thread's stack or is
      shared (ReachableCap_ok), so it is visible to the thread.
@@ -563,7 +563,7 @@ Section ThreadConfidentiality.
      the thread's registers, and everything visible to the thread, come
      out the same.
 
-     With thread_isolation, which says the step does not change the
+     With thread_step_isolation, which says the step does not change the
      other threads' memory, a thread neither reads nor writes another
      thread's memory.
 
@@ -578,21 +578,22 @@ Section ThreadConfidentiality.
 
      A step has one result (exec and sys are functions), so the step
      from mB is the only one. *)
-  Theorem thread_confidentiality o t g mA mB g' mA' t' :
+  Theorem thread_step_confidentiality o t g mA mB g' mA' t' :
     OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
     SameBytesTags (visibleTo o) (visibleTo o) mA mB ->
     ThreadStep g mA t g' mA' t' ->
     exists mB', ThreadStep g mB t g' mB' t' /\ SameBytesTags (visibleTo o) (visibleTo o) mA' mB'.
   Proof.
     intros hown hin hmem hok.
-    apply (thread_confidentiality_reachable (visibleTo o) (visibleTo o)).
+    apply (thread_step_confidentiality_reachable (visibleTo o) (visibleTo o)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     exact (visibleTo_readable o t mA hown hin hmem hok).
   Qed.
-  (* The same theorem as thread_confidentiality, stated on whole states:
-     it assumes ThreadInvariant, the invariant of the full system, of
-     the state sA, and has the same structure as thread_isolation. *)
-  Theorem thread_confidentiality_based_on_ThreadInvariant sA sA' :
+  (* The same theorem as thread_step_confidentiality, stated on whole
+     states: it assumes ThreadInvariant, the invariant of the full system,
+     of the state sA, and has the same structure as
+     thread_step_isolation. *)
+  Theorem thread_step_confidentiality_based_on_ThreadInvariant sA sA' :
     ThreadInvariant owns sA -> StepThread sA sA' ->
     exists opre o opost pre t t' post,
       owns = opre ++ o :: opost /\ length opre = length pre /\
@@ -617,7 +618,7 @@ Section ThreadConfidentiality.
     intros sB preB postB hsB hg hsame.
     pose proof (this_In _ _ _ _ hsplit) as hin.
     rewrite <- hg in hstep.
-    destruct (thread_confidentiality o t _ _ _ _ _ t' hown hin hmem hok hsame hstep)
+    destruct (thread_step_confidentiality o t _ _ _ _ _ t' hown hin hmem hok hsame hstep)
       as (mB' & hstepB & hsameB).
     exists {| mem := mB'; globalRegs := sA'.(globalRegs);
               threads := preB ++ t' :: postB |}.
@@ -626,7 +627,7 @@ Section ThreadConfidentiality.
   Qed.
   (* The same theorem as thread_step_writes, stated on whole states: it
      assumes ThreadInvariant, the invariant of the full system, of the
-     state s, and has the same structure as thread_isolation. *)
+     state s, and has the same structure as thread_step_isolation. *)
   Theorem thread_step_writes_based_on_ThreadInvariant s s' :
     ThreadInvariant owns s -> StepThread s s' ->
     exists opre o opost pre t t' post,
@@ -718,7 +719,7 @@ Section ThreadConfidentiality.
                   SameBytesTags (outsideThread oj) (outsideThread oj) mA' mB'.
   Proof.
     intros hown hsplit hin hmem hok.
-    apply (thread_confidentiality_reachable (outsideThread oj) (outsideThread oj)).
+    apply (thread_step_confidentiality_reachable (outsideThread oj) (outsideThread oj)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     pose proof (visible_outside opre oj opost o hown hsplit hin) as hsub.
     apply (DependsOn_sub _ _ _ _ _ _ hsub hsub).
@@ -880,7 +881,7 @@ Section ThreadConfidentiality.
      where DeviceValid's last part is used. Of the invariant, only MemOk
      of sA is needed: with it, what a device can reach is shared
      memory. *)
-  Theorem external_confidentiality opre oj opost l sA sB sA' :
+  Theorem external_step_noninterference opre oj opost l sA sB sA' :
     owns = opre ++ oj :: opost ->
     MemOk owns sA.(mem) ->
     SameExceptThread (length opre) oj sA sB ->
@@ -914,7 +915,7 @@ Section ThreadConfidentiality.
      also a step from sB, and the new states again differ only there.
 
      The thread with entry oj is the one at position length opre. *)
-  Theorem step_confidentiality opre oj opost l sA sB sA' :
+  Theorem thread_step_noninterference opre oj opost l sA sB sA' :
     owns = opre ++ oj :: opost ->
     ThreadInvariant owns sA ->
     SameExceptThread (length opre) oj sA sB ->
@@ -923,7 +924,7 @@ Section ThreadConfidentiality.
     exists sB', StepLabelled l sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
     intros hsplit hinv hsameS hne hstepL. destruct l as [n | d e |].
-    2, 3: refine (external_confidentiality opre oj opost _ sA sB sA' hsplit (proj1 (proj2 hinv)) hsameS
+    2, 3: refine (external_step_noninterference opre oj opost _ sA sB sA' hsplit (proj1 (proj2 hinv)) hsameS
                     _ hstepL); intros n h; discriminate h.
     destruct hinv as (hown & hmem & hthreads).
     destruct hsameS as (hthr & hg & hsame).
@@ -987,7 +988,7 @@ Section ThreadConfidentiality.
     intros hsplit hinv hsame hnot hrun. revert sB hinv hsame hnot.
     induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros sB hinv hsame hnot.
     - exists sB. split; [apply RunDone | exact hsame].
-    - destruct (step_confidentiality opre oj opost l s sB s1 hsplit hinv hsame) with (2 := hstep)
+    - destruct (thread_step_noninterference opre oj opost l s sB s1 hsplit hinv hsame) with (2 := hstep)
         as (sB1 & hstepB & hsame1).
       { intros ->. apply hnot. left. reflexivity. }
       destruct (ih sB1) as (sB' & hrunB & hsame').

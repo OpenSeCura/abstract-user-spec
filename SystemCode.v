@@ -107,7 +107,7 @@ Section SystemCode.
   Definition visibleExceptSysCode (o : ThreadOwns) : Addr -> bool :=
     fun a => visibleTo owns o a && negb (sysCode a).
 
-  (* thread_confidentiality with the system's code added to the hidden
+  (* thread_step_confidentiality with the system's code added to the hidden
      addresses. It is only about a step that starts with the program
      counter not at an address in the system's code; otherwise the step
      is the system's own. *)
@@ -120,7 +120,7 @@ Section SystemCode.
                   SameBytesTags (visibleExceptSysCode o) (visibleExceptSysCode o) mA' mB'.
   Proof.
     intros hown hin hmem hok hpc.
-    apply (thread_confidentiality_reachable owns layoutOk execValid sysValid
+    apply (thread_step_confidentiality_reachable owns layoutOk execValid sysValid
              (visibleExceptSysCode o) (visibleExceptSysCode o)).
     { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
     unfold DependsOn, heldForExec. rewrite hpc.
@@ -162,7 +162,7 @@ Section SystemCode.
 
   (* The same theorem as system_code_not_read, stated on whole states: it
      assumes ThreadInvariant, the invariant of the full system, of the
-     state sA, and has the same structure as thread_isolation. *)
+     state sA, and has the same structure as thread_step_isolation. *)
   Theorem system_code_not_read_based_on_ThreadInvariant sA sA' :
     ThreadInvariant owns sA -> StepThread sA sA' ->
     exists opre o opost pre t t' post,

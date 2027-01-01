@@ -23,7 +23,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    external events, which are steps of devices and of spill memory
    (StepExternal in Machine.v).
 
-   thread_run_confidentiality (EverReach.v) is about one thread running
+   thread_confidentiality (EverReach.v) is about one thread running
    alone. It cannot allow other threads or external events in between:
    another thread may store a cap in shared memory, and this thread may
    then load it. So what one thread can ever reach may become bigger when
@@ -41,7 +41,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    The theorems, in the order they appear, after the helper lemmas:
    - GroupEverReachable_step: whatever a group can ever reach after a
      step of the group, it could already ever reach before the step;
-   - group_run_confidentiality: any number of steps of a group depend
+   - group_confidentiality: any number of steps of a group depend
      only on the memory the group can ever depend on
      (DependsOnEverGroup), and on the registers of the threads in the
      group;
@@ -49,7 +49,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      trusted stacks of the group's threads, contain the memory the group
      can ever depend on;
    - thread_noninterference_from_group: thread_noninterference
-     (ThreadConfidentiality.v), proved from group_run_confidentiality;
+     (ThreadConfidentiality.v), proved from group_confidentiality;
    - group_noninterference: what a group has does not affect anything
      outside it, for as long as nothing in the group steps. *)
 
@@ -275,7 +275,7 @@ Section GroupEverReach.
      in s' is one it could already ever reach in s.
 
      What it is for. It is the induction step of
-     group_run_confidentiality. *)
+     group_confidentiality. *)
   Theorem GroupEverReachable_step l s s' :
     ThreadInvariant owns s -> G l = true -> StepLabelled l s s' ->
     forall c, GroupEverReachable s' c -> GroupEverReachable s c.
@@ -450,7 +450,7 @@ Section GroupEverReach.
       assert (hn : nth_error sA.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
       destruct (nth_ok sA n t hinv hn) as (opre & o & opost & _ & _ & _ & hok).
       pose proof (DependsOnEver_now _ _ _ _ (DependsOnEverGroup_thread rb rt sA n t hC hg hn)) as hread.
-      destruct (thread_confidentiality_reachable owns layoutOk execValid sysValid rb rt t _ _ sB.(mem) _ _ t'
+      destruct (thread_step_confidentiality_reachable owns layoutOk execValid sysValid rb rt t _ _ sB.(mem) _ _ t'
                   (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) hread hsame hst)
         as (mB' & hstB & hsameB).
       assert (hB : nth_error sB.(threads) n = Some t) by (rewrite (hthr n hg); exact hn).
@@ -511,14 +511,14 @@ Section GroupEverReach.
 
      Two cases of it:
      - G has one thread and nothing else: one thread running alone,
-       as in thread_run_confidentiality (EverReach.v);
+       as in thread_confidentiality (EverReach.v);
      - G has everything but one thread: the case of
        thread_noninterference (ThreadConfidentiality.v). There rb and rt
        are everything outside that thread's stack and trusted stack and
        spill memory. Here they may be smaller.
        thread_noninterference_from_group below proves that theorem from
        this one. *)
-  Theorem group_run_confidentiality rb rt ls sA sB sA' :
+  Theorem group_confidentiality rb rt ls sA sB sA' :
     ThreadInvariant owns sA ->
     DependsOnEverGroup rb rt sA ->
     SameForGroup rb rt sA sB ->
@@ -543,7 +543,7 @@ Section GroupEverReach.
   (* Take a set of addresses r that has all of shared memory and, for
      every thread in the group, its stack and its trusted stack. In a
      state that satisfies ThreadInvariant, r contains what the group may
-     ever depend on. So group_run_confidentiality can always be applied
+     ever depend on. So group_confidentiality can always be applied
      with rb and rt both being such an r. Smaller sets, if they satisfy
      DependsOnEverGroup, say more. *)
   Lemma visible_DependsOnEverGroup r s :
@@ -602,7 +602,7 @@ Section NoninterferenceFromGroup.
 
   (* What it is. Exactly the statement of thread_noninterference
      (ThreadConfidentiality.v), where it is explained. Here it is proved
-     from group_run_confidentiality, with
+     from group_confidentiality, with
      - the group G being every step except those of the thread with entry
        oj: the steps of all the other threads, and all external events;
      - rb and rt both being every address outside that thread's stack
@@ -611,7 +611,7 @@ Section NoninterferenceFromGroup.
        depend on.
 
      What it is for. It shows that thread_noninterference is one case of
-     group_run_confidentiality. The group theorem says more: rb and rt
+     group_confidentiality. The group theorem says more: rb and rt
      may be smaller than outsideThread oj. They can leave out shared
      memory that the group can never load or fetch from, such as the
      globals of a compartment that no thread of the group can ever call.
@@ -630,7 +630,7 @@ Section NoninterferenceFromGroup.
     assert (hG : forall n, G (StepOfThread n) = true <-> n <> length opre)
       by (intros n; cbn; rewrite negb_true_iff; apply Nat.eqb_neq).
     pose proof (proj1 hinv) as hown.
-    destruct (group_run_confidentiality owns layoutOk execValid sysValid deviceValid G
+    destruct (group_confidentiality owns layoutOk execValid sysValid deviceValid G
                 (outsideThread oj) (outsideThread oj) ls sA sB sA' hinv)
       as (sB' & hrB & hg' & hm' & hn').
     - apply (visible_DependsOnEverGroup owns layoutOk); [exact hinv | |].
@@ -660,7 +660,7 @@ Section NoninterferenceFromGroup.
      everything outside the group.
 
      What it is for. It is thread_noninterference for a group. It is
-     group_run_confidentiality for the group of everything outside G, and
+     group_confidentiality for the group of everything outside G, and
      is stated here because it is read the other way: as what the others
      can learn of G. *)
   Theorem group_noninterference G rb rt ls sA sB sA' :
@@ -672,7 +672,7 @@ Section NoninterferenceFromGroup.
     exists sB', Run ls sB sB' /\ SameForGroup (fun l => negb (G l)) rb rt sA' sB'.
   Proof.
     intros hinv hC hsame hnot hrun.
-    apply (group_run_confidentiality owns layoutOk execValid sysValid deviceValid
+    apply (group_confidentiality owns layoutOk execValid sysValid deviceValid
              (fun l => negb (G l)) rb rt ls sA sB sA' hinv hC hsame); [| exact hrun].
     intros l hin. rewrite (hnot l hin). reflexivity.
   Qed.

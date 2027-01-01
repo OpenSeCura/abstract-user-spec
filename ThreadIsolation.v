@@ -25,8 +25,8 @@ Set Primitive Projections.
    spill memory (StepExternal in Machine.v), leaves every thread's state
    and view unchanged.
 
-   The theorem is thread_isolation, at the end of this file. Everything
-   before it is lemmas for its proof. *)
+   The theorem is thread_step_isolation, at the end of this file.
+   Everything before it is lemmas for its proof. *)
 
 Section ThreadIsolation.
   Context `{layout : Layout}.
@@ -632,7 +632,7 @@ Section ThreadIsolation.
        of a run that starts in a state satisfying the invariant.
      - It is about threads only. It says nothing about compartments
        within one thread. *)
-  Theorem thread_isolation s s' :
+  Theorem thread_step_isolation s s' :
     ThreadInvariant owns s -> Step s s' ->
     (exists opre o opost pre t t' post,
         owns = opre ++ o :: opost /\ length opre = length pre /\
@@ -673,7 +673,7 @@ Section ThreadIsolation.
                  (SameBytesTags_trustedStackRegion oi ti _ _ htsp (external_same_on s s' oi hown hmem hin hext))).
   Qed.
 
-  (* What it is. thread_isolation with a single conclusion, the first
+  (* What it is. thread_step_isolation with a single conclusion, the first
      alternative, for a state that has at least one thread.
 
      Why s.(threads) <> [] is needed. The conclusion names the thread
@@ -687,8 +687,8 @@ Section ThreadIsolation.
      How to read it for an external event. No thread stepped. The
      statement still holds by taking any thread as t, with t' = t:
      every other thread is unchanged. (In fact t is unchanged too;
-     thread_isolation's second alternative says that.) *)
-  Theorem thread_isolation_nonempty s s' :
+     thread_step_isolation's second alternative says that.) *)
+  Theorem thread_step_isolation_nonempty s s' :
     ThreadInvariant owns s -> Step s s' -> s.(threads) <> [] ->
     exists opre o opost pre t t' post,
       owns = opre ++ o :: opost /\ length opre = length pre /\
@@ -698,7 +698,7 @@ Section ThreadIsolation.
         (forall ti, In ti (pre ++ post) -> viewThread s'.(mem) ti = viewThread s.(mem) ti).
   Proof.
     intros hinv hstep hne.
-    destruct (thread_isolation s s' hinv hstep) as [h | (hthr & hmemsame & hviews)].
+    destruct (thread_step_isolation s s' hinv hstep) as [h | (hthr & hmemsame & hviews)].
     - exact h.
     - destruct hinv as (_ & _ & hthreads).
       destruct (threads s) as [| t post] eqn:hs; [contradiction |].

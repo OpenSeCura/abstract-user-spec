@@ -24,7 +24,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    affect, except through globalRegs, the order of the isolate's own steps,
    and the events of its devices. Everything else runs at the same time.
 
-   group_run_confidentiality (GroupEverReach.v) and group_run_writes
+   group_confidentiality (GroupEverReach.v) and group_writes
    (EverWrites.v) are about runs in which only the group steps. Here the
    steps of the group are interleaved with any steps of the other threads
    and devices, and of spill memory.
@@ -32,12 +32,13 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    The theorems, in the order they appear, after the helper lemmas:
    - Isolate_step: a group that is an isolate is still one after any step,
      its own or not;
-   - isolate_run_from: take two runs from two states that are the same for
-     the isolate, in which the isolate takes the same steps, and sees the
-     same globalRegs before each of them. Whatever the others do in each
-     run, the two states at the end are also the same for the isolate;
-   - isolate_run is a special case of isolate_run_from where the initial
-     state is the same. *)
+   - isolate_confidentiality: take two runs from two states that are the
+     same for the isolate, in which the isolate takes the same steps, and
+     sees the same globalRegs before each of them. Whatever the others do
+     in each run, the two states at the end are also the same for the
+     isolate;
+   - isolate_isolation is a special case of isolate_confidentiality where
+     the initial state is the same. *)
 
 Section Isolate.
   Context `{layout : Layout}.
@@ -292,7 +293,7 @@ Section Isolate.
     assert (hrun : Run [l] s s') by exact (RunStep _ _ _ _ _ hstep (RunDone _)).
     pose proof (Forall2_length (proj2 (proj2 hinv))) as hlen.
     destruct (nth_error owns n) as [o |] eqn:hno.
-    - destruct (run_isolation owns layoutOk execValid sysValid deviceValid n o [l] s s' hinv hno) as (t & h1 & h2 & _ & h3);
+    - destruct (thread_isolation owns layoutOk execValid sysValid deviceValid n o [l] s s' hinv hno) as (t & h1 & h2 & _ & h3);
         [intros [h | []]; exact (hne h) | exact hrun |].
       split; [rewrite h1; exact h2 |]. intros t' ht. rewrite h1 in ht. injection ht as <-. exact h3.
     - apply nth_error_None in hno.
@@ -431,10 +432,11 @@ Section Isolate.
   Qed.
 
   (* What it is. Take a state s that satisfies ThreadInvariant and in
-     which I is an isolate, and any step from s to s', of the isolate or
-     not. Then I is an isolate in s' too, with the same rb and rt.
+     which I is an isolate, and any step from s to s'. Then I is an
+     isolate in s' too, with the same rb and rt.
 
-     What it is for. It is the induction step of isolate_run_from. *)
+     What it is for. It is the induction step of
+     isolate_confidentiality. *)
   Theorem Isolate_step rb rt l s s' :
     ThreadInvariant owns s -> StepLabelled l s s' ->
     Isolate rb rt s -> Isolate rb rt s'.
@@ -600,7 +602,7 @@ Section Isolate.
      affecting scheduling through yield, etc., or by affecting the events
      of a device through external means). So neither can learn anything
      about the other in any other way. *)
-  Theorem isolate_run_from rb rt stepsA stepsB sA sB sA' sB' :
+  Theorem isolate_confidentiality rb rt stepsA stepsB sA sB sA' sB' :
     ThreadInvariant owns sA -> Isolate rb rt sA ->
     ThreadInvariant owns sB -> Isolate rb rt sB ->
     SameForIsolate rb rt sA sB ->
@@ -631,15 +633,29 @@ Section Isolate.
       + split; [| exact hs2]. subst. rewrite hg2. reflexivity.
   Qed.
 
-  (* isolate_run is a special case of isolate_run_from where the initial
-     state is the same *)
-  Theorem isolate_run rb rt stepsA stepsB s sA sB :
+  (* What it is. Take a state s that satisfies ThreadInvariant and in which
+     I is an isolate. Take two runs from s, to sA and to sB, in which the
+     isolate takes the same steps, and sees the same globalRegs before each
+     of them. Then sA and sB are the same for the isolate. It is a special
+     case of isolate_confidentiality where the initial state is the same.
+
+     What it is for. The two runs differ only in what the others do. So it
+     says that nothing the others do, while running at the same time,
+     affects the isolate, except through the three that
+     isolate_confidentiality lists.
+
+     This is why it is called isolation. thread_isolation and
+     group_isolation (EverWrites.v) say that a thread or a group that does
+     not step stays the same, whatever the others do. An isolate does step,
+     so it changes. But it changes in the same way, whatever the others
+     do. *)
+  Theorem isolate_isolation rb rt stepsA stepsB s sA sB :
     ThreadInvariant owns s -> Isolate rb rt s ->
     IsolateRun stepsA s sA -> IsolateRun stepsB s sB ->
     map (fun x => (x.(stepLabel), x.(globalsBefore))) stepsA =
       map (fun x => (x.(stepLabel), x.(globalsBefore))) stepsB ->
     stepsA = stepsB /\ SameForIsolate rb rt sA sB.
   Proof.
-    intros hinv hisl hA hB. apply (isolate_run_from rb rt stepsA stepsB s s); try assumption. apply SameForIsolate_refl.
+    intros hinv hisl hA hB. apply (isolate_confidentiality rb rt stepsA stepsB s s); try assumption. apply SameForIsolate_refl.
   Qed.
 End Isolate.

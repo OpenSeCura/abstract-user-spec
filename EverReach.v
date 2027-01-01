@@ -21,7 +21,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
 
 (* Thread confidentiality for any number of steps of one thread.
 
-   thread_confidentiality_reachable (ThreadConfidentiality.v) is about
+   thread_step_confidentiality_reachable (ThreadConfidentiality.v) is about
    one step. Its sets rb and rt contain what this step may depend on,
    and the next step may depend on more: in this step, the thread may
    jump to a sentry, call a compartment, or return from one. So the
@@ -37,7 +37,7 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    The theorems, in the order they appear, after the helper lemmas:
    - ThreadEverReachable_step: whatever a thread can ever reach after a
      step of its own, it could already ever reach before the step;
-   - thread_run_confidentiality: any number of steps of a thread depend
+   - thread_confidentiality: any number of steps of a thread depend
      only on the memory the thread can ever depend on (DependsOnEver);
    - visibleTo_DependsOnEver: everything visible to the thread
      (visibleTo) contains the memory the thread can ever depend on. *)
@@ -578,7 +578,7 @@ Section EverReach.
      one that t could already ever reach in m.
 
      What it is for. It is the induction step of
-     thread_run_confidentiality.
+     thread_confidentiality.
 
      Why it needs ThreadInvariant (of which it assumes OwnsOk, MemOk, and
      ThreadOk for this thread only). The theorem has to show that a step
@@ -756,7 +756,7 @@ Section EverReach.
      same new globalRegs g', the same new thread t', and a new memory mB'
      that agrees with mA' on the bytes at rb and the tags at rt.
 
-     What it is for. It is thread_confidentiality_reachable for any
+     What it is for. It is thread_step_confidentiality_reachable for any
      number of steps. In particular, what the thread does, for as long as
      it runs alone, does not depend on:
      - memory that it can only ever reach through caps with neither the
@@ -769,13 +769,13 @@ Section EverReach.
        device steps in between, it may store a cap in shared
        memory that this thread then loads, and the thread may then
        depend on addresses that are not in rb or rt.
-       group_run_confidentiality (GroupEverReach.v) is about several
+       group_confidentiality (GroupEverReach.v) is about several
        threads and external events together.
      - It does not separate the compartments the thread does call. Once
        the thread can ever reach a compartment, that compartment's code
        and globals are in rb for all the steps. For what one step
-       depends on, thread_confidentiality_reachable says more. *)
-  Theorem thread_run_confidentiality pre o post rb rt g mA t g' mA' t' :
+       depends on, thread_step_confidentiality_reachable says more. *)
+  Theorem thread_confidentiality pre o post rb rt g mA t g' mA' t' :
     OwnsOk owns -> owns = pre ++ o :: post ->
     MemOk owns mA -> ThreadOk owns o t mA -> DependsOnEver rb rt mA t ->
     forall mB, SameBytesTags rb rt mA mB ->
@@ -786,7 +786,7 @@ Section EverReach.
     induction hrun as [| g m t g1 m1 t1 g' m' t' hstep hrun ih];
       intros hmem hok hC mB hs.
     - exists mB. split; [constructor | exact hs].
-    - destruct (thread_confidentiality_reachable owns layoutOk execValid sysValid rb rt t g m mB g1 m1 t1
+    - destruct (thread_step_confidentiality_reachable owns layoutOk execValid sysValid rb rt t g m mB g1 m1 t1
                   (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) (DependsOnEver_now _ _ _ _ hC) hs hstep)
         as (n1 & hB & hs1).
       destruct (thread_step_preserved owns layoutOk execValid sysValid pre o post _ _ t _ _ t1 hown hmem hsplit hok hstep)
@@ -798,7 +798,7 @@ Section EverReach.
 
   (* Everything visible to the thread (its stack, its trusted stack and
      shared memory) contains what the thread may ever depend on. So
-     thread_run_confidentiality can always be applied with rb and rt
+     thread_confidentiality can always be applied with rb and rt
      both being visibleTo o, and smaller sets, if they satisfy
      DependsOnEver, say more. *)
   Lemma visibleTo_DependsOnEver o t m :

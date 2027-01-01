@@ -30,16 +30,17 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    for any number of steps.
 
    The theorems, in the order they appear, after the helper lemmas:
-   - thread_run_writes: any number of steps of a thread change only the
+   - thread_writes: any number of steps of a thread change only the
      memory the thread can ever write (ContainsEverWritable);
-   - group_run_writes: the same for a group of threads and external
+   - group_writes: the same for a group of threads and external
      events (ContainsGroupWritable);
    - visible_ContainsGroupWritable: shared memory, the stacks and trusted
      stacks of the group's threads, and spill memory if the group has
      steps of it, contain the memory the group can ever write;
-   - run_isolation: thread_isolation (ThreadIsolation.v) for any number
-     of steps: a run in which a thread does not step leaves that thread's
-     registers, program counter, stack and trusted stack unchanged;
+   - thread_isolation: thread_step_isolation (ThreadIsolation.v) for any
+     number of steps: a run in which a thread does not step leaves that
+     thread's registers, program counter, stack and trusted stack
+     unchanged;
    - group_isolation: the same for a group: if nothing in the group steps,
      its threads stay the same, and so does all memory that nothing outside
      the group can ever write. *)
@@ -213,9 +214,9 @@ Section EverWrites.
 
      What it does not say. It is about one thread running alone. Another
      thread or a device may store a cap in shared memory that this
-     thread then loads and writes through. group_run_writes below is
+     thread then loads and writes through. group_writes below is
      about several threads and external events together. *)
-  Theorem thread_run_writes pre o post r g m t g' m' t' :
+  Theorem thread_writes pre o post r g m t g' m' t' :
     OwnsOk owns -> owns = pre ++ o :: post ->
     MemOk owns m -> ThreadOk owns o t m -> ContainsEverWritable r m t ->
     ThreadRun g m t g' m' t' ->
@@ -319,7 +320,7 @@ Section EverWrites.
          that no thread of the group can ever call, or the memory of a
          device that is not in the group.
 
-       With group_run_confidentiality (GroupEverReach.v), the group
+       With group_confidentiality (GroupEverReach.v), the group
        neither depends on memory it can never read, nor changes memory it
        can never write.
 
@@ -327,7 +328,7 @@ Section EverWrites.
        allowed in the run. A thread that is not in the group may change
        any memory it can write, and may pass the group a cap. Isolate.v
        says when such steps do not matter. *)
-    Theorem group_run_writes r ls s s' :
+    Theorem group_writes r ls s s' :
       ThreadInvariant owns s -> ContainsGroupWritable r s ->
       (forall l, In l ls -> G l = true) -> Run ls s s' ->
       SameOutside s.(mem) s'.(mem) r.
@@ -347,7 +348,7 @@ Section EverWrites.
        thread in the group its stack and its trusted stack, and spill
        memory if the group has steps of it. In a state that satisfies
        ThreadInvariant, r contains what the group may ever write. So
-       group_run_writes can always be applied with such an r. Smaller
+       group_writes can always be applied with such an r. Smaller
        sets, if they satisfy ContainsGroupWritable, say more. *)
     Lemma visible_ContainsGroupWritable r s :
       ThreadInvariant owns s ->
@@ -381,14 +382,14 @@ Section EverWrites.
      - the memory of s and s' agree on its stack and trusted stack;
      - its view is the same.
 
-     What it is for. It is thread_isolation (ThreadIsolation.v) for any
-     number of steps: nothing the other threads do, and no external
-     event, changes this thread's registers, stack, trusted stack or
-     view, however long they run.
+     What it is for. It is thread_step_isolation (ThreadIsolation.v) for
+     any number of steps: nothing the other threads do, and no external
+     event, changes this thread's registers, stack, trusted stack or view,
+     however long they run.
 
      Nothing about what can be reached is needed. The addresses it is
      about are fixed by owns, and ThreadInvariant holds after every step. *)
-  Theorem run_isolation n o ls s s' :
+  Theorem thread_isolation n o ls s s' :
     ThreadInvariant owns s -> nth_error owns n = Some o ->
     ~ In (StepOfThread n) ls -> Run ls s s' ->
     exists t,
@@ -436,18 +437,18 @@ Section EverWrites.
      and a set of addresses r that contains what everything outside the
      group may ever write, starting in s (ContainsGroupWritable). Take a
      run from s to s' in which nothing in the group steps. Then
-     - every thread in the group is as run_isolation says: its registers,
-       its program counter, its stack, its trusted stack and its view are
-       the same in s and s';
+     - every thread in the group is as thread_isolation says: its
+       registers, its program counter, its stack, its trusted stack and its
+       view are the same in s and s';
      - the memories of s and s' are the same outside r.
 
-     What it is for. It is run_isolation for a group. The first part needs
-     nothing of r. The second part is about the rest of the memory that the
-     group uses: shared memory that the others can never get a cap with the
-     Store permission to, such as the globals of a compartment that only
-     the group calls.
+     What it is for. It is thread_isolation for a group. The first part
+     needs nothing of r. The second part is about the rest of the memory
+     that the group uses: shared memory that the others can never get a cap
+     with the Store permission to, such as the globals of a compartment
+     that only the group calls.
 
-     It is about runs in which the group does not step. isolate_run
+     It is about runs in which the group does not step. isolate_isolation
      (Isolate.v) is about runs in which it does. *)
   Theorem group_isolation G r ls s s' :
     ThreadInvariant owns s ->
@@ -461,9 +462,9 @@ Section EverWrites.
       SameOutside s.(mem) s'.(mem) r.
   Proof.
     intros hinv hC hnot hrun. split.
-    - intros n o hg hno. apply (run_isolation n o ls s s' hinv hno); [| exact hrun].
+    - intros n o hg hno. apply (thread_isolation n o ls s s' hinv hno); [| exact hrun].
       intros hin. rewrite (hnot _ hin) in hg. discriminate hg.
-    - apply (group_run_writes (fun l => negb (G l)) r ls s s' hinv hC); [| exact hrun].
+    - apply (group_writes (fun l => negb (G l)) r ls s s' hinv hC); [| exact hrun].
       intros l hin. rewrite (hnot l hin). reflexivity.
   Qed.
 End EverWrites.

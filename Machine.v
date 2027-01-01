@@ -510,7 +510,7 @@ Section Machine.
      ExecValid and SysValid below use it to say: if two memories agree
      on what may be read, then what is read out of them is the same.
      With rb = rt it is also how "this memory was not changed" is said:
-     thread_isolation concludes it of every other thread's memory. *)
+     thread_step_isolation concludes it of every other thread's memory. *)
   Definition SameBytesTags (rb rt : Addr -> bool) (m m' : Memory) : Prop :=
     (forall a, rb a = true -> m.(readByte) a = m'.(readByte) a) /\
       (forall ca, (exists b, In b (capAddrBytes ca) /\ rt b = true) ->

@@ -278,7 +278,7 @@ Section ThreadInvariant.
          and it works out which addresses those are from the caller's
          saved stack pointer. Condition 4 says those addresses are in
          the thread's own stack, so the zeroing touches no other
-         thread's memory. This is what thread_isolation needs for
+         thread's memory. This is what thread_step_isolation needs for
          returns.
        - Condition 5 says the caller could itself write that stack. It
          holds because only a compartment call pushes a frame, and a
@@ -392,10 +392,10 @@ Section ThreadInvariant.
           and so on. This also says owns and the list of threads have
           the same length.
 
-       What it is for. It is what thread_isolation assumes of the state
-       before a step, and what thread_invariant_preserved shows still
-       holds after the step. Together they give isolation at every step
-       of a run that starts in a state satisfying it. *)
+       What it is for. It is what thread_step_isolation assumes of the
+       state before a step, and what thread_invariant_preserved shows still
+       holds after the step. Together they give isolation at every step of
+       a run that starts in a state satisfying it. *)
     Definition ThreadInvariant (s : State) : Prop :=
       OwnsOk /\
         MemOk s.(mem) /\
@@ -666,7 +666,7 @@ Section ThreadInvariant.
            m is the memory before another thread's step, and m' the
            memory after it. The step does not change t's own thread
            record, and it does not change t's trusted stack
-           (thread_isolation, first half). By this assumption t's view
+           (thread_step_isolation, first half). By this assumption t's view
            is then unchanged. *)
         viewLocal : forall t m m',
           SameBytesTags (trustedStackRegion t) (trustedStackRegion t) m m' ->

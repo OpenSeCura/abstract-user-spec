@@ -28,7 +28,7 @@ Section ThreadInvariantPreserved.
   Context `{layout : Layout}.
 
   (* What the theorem is stated about, and what it assumes besides the
-     invariant (the same as for thread_isolation):
+     invariant (the same as for thread_step_isolation):
      - owns: which memory belongs to which thread (see ThreadInvariant.v).
      - layoutOk: the assumptions about the parameters (LayoutOk in
        ThreadInvariant.v).
@@ -694,10 +694,10 @@ Section ThreadInvariantPreserved.
      in is shared. A step of spill memory may change spill cells in any
      way, but MemOk says nothing about them. So MemOk still holds.
 
-     What it is for. thread_isolation assumes the invariant of the
+     What it is for. thread_step_isolation assumes the invariant of the
      state before a step. This theorem supplies that assumption for the
      next step. So in a run that starts in a state satisfying the
-     invariant, every state satisfies it, and thread_isolation applies
+     invariant, every state satisfies it, and thread_step_isolation applies
      to every step.
 
      That owns is the same before and after means no step moves memory
