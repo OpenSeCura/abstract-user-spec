@@ -49,7 +49,9 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      trusted stacks of the group's threads, contain the memory the group
      can ever depend on;
    - thread_noninterference_from_group: thread_noninterference
-     (ThreadConfidentiality.v), proved from group_run_confidentiality. *)
+     (ThreadConfidentiality.v), proved from group_run_confidentiality;
+   - group_noninterference: what a group has does not affect anything
+     outside it, for as long as nothing in the group steps. *)
 
 Section GroupEverReach.
   Context `{layout : Layout}.
@@ -643,5 +645,35 @@ Section NoninterferenceFromGroup.
     - exists sB'. split; [exact hrB |]. split; [| split; [exact hg' | exact hm']].
       pose proof (run_length _ _ _ hrun). pose proof (run_length _ _ _ hrB).
       apply nth_to_split; [lia | lia |]. intros k hk. apply hn'. apply hG. exact hk.
+  Qed.
+
+  (* What it is. Take a group G, a state sA that satisfies ThreadInvariant,
+     and two sets of addresses rb and rt that contain what everything
+     outside the group may ever depend on, starting in sA
+     (DependsOnEverGroup). Take another state sB that is the same for
+     everything outside the group (SameForGroup). What the group has may
+     differ in any way: its threads' registers, stacks and trusted stacks,
+     and all other memory outside rb and rt.
+
+     Take a run from sA in which nothing in the group steps. Then the same
+     run can be taken from sB, and the final states are again the same for
+     everything outside the group.
+
+     What it is for. It is thread_noninterference for a group. It is
+     group_run_confidentiality for the group of everything outside G, and
+     is stated here because it is read the other way: as what the others
+     can learn of G. *)
+  Theorem group_noninterference G rb rt ls sA sB sA' :
+    ThreadInvariant owns sA ->
+    DependsOnEverGroup (fun l => negb (G l)) rb rt sA ->
+    SameForGroup (fun l => negb (G l)) rb rt sA sB ->
+    (forall l, In l ls -> G l = false) ->
+    Run ls sA sA' ->
+    exists sB', Run ls sB sB' /\ SameForGroup (fun l => negb (G l)) rb rt sA' sB'.
+  Proof.
+    intros hinv hC hsame hnot hrun.
+    apply (group_run_confidentiality owns layoutOk execValid sysValid deviceValid
+             (fun l => negb (G l)) rb rt ls sA sB sA' hinv hC hsame); [| exact hrun].
+    intros l hin. rewrite (hnot l hin). reflexivity.
   Qed.
 End NoninterferenceFromGroup.

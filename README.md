@@ -47,6 +47,10 @@ of thread isolation, confidentiality and noninterference.
 - Confidentiality for any number of steps of one thread, in terms of the caps
   it can ever reach ([EverReach.v](EverReach.v)), and the same for a group of
   threads and external events ([GroupEverReach.v](GroupEverReach.v)).
+- Isolation and noninterference for a group ([EverWrites.v](EverWrites.v) and
+  [GroupEverReach.v](GroupEverReach.v)): while nothing in it steps, its threads
+  and the memory that only it can write stay the same, and what it has does not
+  affect anything else.
 - Any number of steps change only the memory that the threads and external
   events taking them can ever write, and never the registers, stack or trusted
   stack of a thread that does not step ([EverWrites.v](EverWrites.v)).

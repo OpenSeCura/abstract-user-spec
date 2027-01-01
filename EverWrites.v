@@ -39,7 +39,10 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      steps of it, contain the memory the group can ever write;
    - run_isolation: thread_isolation (ThreadIsolation.v) for any number
      of steps: a run in which a thread does not step leaves that thread's
-     registers, program counter, stack and trusted stack unchanged. *)
+     registers, program counter, stack and trusted stack unchanged;
+   - group_isolation: the same for a group: if nothing in the group steps,
+     its threads stay the same, and so does all memory that nothing outside
+     the group can ever write. *)
 
 Section EverWrites.
   Context `{layout : Layout}.
@@ -427,5 +430,40 @@ Section EverWrites.
     destruct (nth_ok owns s n t hinv hn) as (_ & o' & _ & _ & _ & hno' & hok).
     rewrite hno in hno'. injection hno' as <-.
     exact (viewLocal _ layoutOk t _ _ (SameBytesTags_trustedStackRegion o t _ _ (proj1 hok) h2)).
+  Qed.
+
+  (* What it is. Take a group G, a state s that satisfies ThreadInvariant,
+     and a set of addresses r that contains what everything outside the
+     group may ever write, starting in s (ContainsGroupWritable). Take a
+     run from s to s' in which nothing in the group steps. Then
+     - every thread in the group is as run_isolation says: its registers,
+       its program counter, its stack, its trusted stack and its view are
+       the same in s and s';
+     - the memories of s and s' are the same outside r.
+
+     What it is for. It is run_isolation for a group. The first part needs
+     nothing of r. The second part is about the rest of the memory that the
+     group uses: shared memory that the others can never get a cap with the
+     Store permission to, such as the globals of a compartment that only
+     the group calls.
+
+     It is about runs in which the group does not step. isolate_run
+     (Isolate.v) is about runs in which it does. *)
+  Theorem group_isolation G r ls s s' :
+    ThreadInvariant owns s ->
+    ContainsGroupWritable (fun l => negb (G l)) r s ->
+    (forall l, In l ls -> G l = false) -> Run ls s s' ->
+    (forall n o, G (StepOfThread n) = true -> nth_error owns n = Some o ->
+       exists t,
+         nth_error s.(threads) n = Some t /\ nth_error s'.(threads) n = Some t /\
+           SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem) /\
+           viewThread s'.(mem) t = viewThread s.(mem) t) /\
+      SameOutside s.(mem) s'.(mem) r.
+  Proof.
+    intros hinv hC hnot hrun. split.
+    - intros n o hg hno. apply (run_isolation n o ls s s' hinv hno); [| exact hrun].
+      intros hin. rewrite (hnot _ hin) in hg. discriminate hg.
+    - apply (group_run_writes (fun l => negb (G l)) r ls s s' hinv hC); [| exact hrun].
+      intros l hin. rewrite (hnot l hin). reflexivity.
   Qed.
 End EverWrites.
