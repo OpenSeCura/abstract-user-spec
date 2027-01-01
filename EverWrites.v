@@ -36,14 +36,9 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      events (ContainsGroupWritable);
    - visible_ContainsGroupWritable: shared memory, the stacks and trusted
      stacks of the group's threads, and spill memory if the group has
-     steps of it, contain the memory the group can ever write;
-   - thread_isolation: thread_step_isolation (ThreadIsolation.v) for any
-     number of steps: a run in which a thread does not step leaves that
-     thread's registers, program counter, stack and trusted stack
-     unchanged;
-   - group_isolation: the same for a group: if nothing in the group steps,
-     its threads stay the same, and so does all memory that nothing outside
-     the group can ever write. *)
+     steps of it, contain the memory the group can ever write.
+   thread_isolation and group_isolation (MainTheorems.v) are proved from
+   these, and from step_same_on at the end of this file. *)
 
 Section EverWrites.
   Context `{layout : Layout}.
@@ -320,7 +315,7 @@ Section EverWrites.
          that no thread of the group can ever call, or the memory of a
          device that is not in the group.
 
-       With group_confidentiality (GroupEverReach.v), the group
+       With group_noninterference (MainTheorems.v), the group
        neither depends on memory it can never read, nor changes memory it
        can never write.
 
@@ -370,101 +365,29 @@ Section EverWrites.
   End Group.
 
   (* ---------------------------------------------------------------- *)
-  (* Isolation                                                         *)
+  (* A thread that does not step                                       *)
   (* ---------------------------------------------------------------- *)
 
-  (* What it is. Take a state s that satisfies ThreadInvariant, and the n-th
-     thread (counting from 0), with entry o in owns. Take a run from s to
-     s' in which that thread does not step: the steps are those of the
-     other threads, and external events. Then
-     - the thread is the same in s' as in s (its registers and its program
-       counter);
-     - the memory of s and s' agree on its stack and trusted stack;
-     - its view is the same.
-
-     What it is for. It is thread_step_isolation (ThreadIsolation.v) for
-     any number of steps: nothing the other threads do, and no external
-     event, changes this thread's registers, stack, trusted stack or view,
-     however long they run.
-
-     Nothing about what can be reached is needed. The addresses it is
-     about are fixed by owns, and ThreadInvariant holds after every step. *)
-  Theorem thread_isolation n o ls s s' :
-    ThreadInvariant owns s -> nth_error owns n = Some o ->
-    ~ In (StepOfThread n) ls -> Run ls s s' ->
-    exists t,
-      nth_error s.(threads) n = Some t /\ nth_error s'.(threads) n = Some t /\
-        SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem) /\
-        viewThread s'.(mem) t = viewThread s.(mem) t.
+  (* A step that is not a step of the n-th thread changes neither that
+     thread, nor its stack and trusted stack *)
+  Lemma step_same_on n o l s s' :
+    ThreadInvariant owns s -> nth_error owns n = Some o -> l <> StepOfThread n -> StepLabelled l s s' ->
+    nth_error s'.(threads) n = nth_error s.(threads) n /\
+      SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem).
   Proof.
-    intros hinv hno hnot hrun.
-    assert (h : nth_error s'.(threads) n = nth_error s.(threads) n /\
-                SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem)).
-    { revert hinv hnot. induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros hinv hnot.
-      - split; [reflexivity | split; reflexivity].
-      - destruct ih as (ih1 & ih2).
-        + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
-                   (StepLabelled_Step _ _ _ hstep)).
-        + intros h. apply hnot. right. exact h.
-        + assert (h1 : nth_error s1.(threads) n = nth_error s.(threads) n /\
-                       SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s1.(mem)).
-          { destruct (label_cases l) as [(k & ->) | hl].
-            - assert (hk : n <> k) by (intros ->; apply hnot; left; reflexivity).
-              destruct hstep as (pre & t & t' & post & hl & hs & hst & hs').
-              split; [rewrite hs, hs'; apply nth_error_other; lia |].
-              assert (hn : nth_error s.(threads) k = Some t) by (rewrite hs, <- hl; apply nth_error_here).
-              destruct (nth_ok owns s k t hinv hn) as (opre & o' & opost & hsplit & hlen & _ & hok).
-              refine (thread_step_same_on owns layoutOk execValid sysValid opre o' opost o _ _ t _ _ t'
-                        (proj1 hinv) (proj1 (proj2 hinv)) hsplit hok _ hst).
-              apply (nth_other_In opre o' opost n); [rewrite <- hsplit; exact hno | lia].
-            - pose proof (external_label l s s1 hl hstep) as hsx.
-              split; [rewrite (external_threads s s1 hsx); reflexivity |].
-              exact (external_same_on owns layoutOk deviceValid s s1 o (proj1 hinv) (proj1 (proj2 hinv))
-                       (nth_error_In _ _ hno) hsx). }
-          destruct h1 as (h1 & h2).
-          split; [rewrite ih1; exact h1 | exact (SameBytesTags_trans _ _ _ _ h2 ih2)]. }
-    destruct h as (h1 & h2).
-    assert (hlt : n < length s.(threads)).
-    { rewrite <- (Forall2_length (proj2 (proj2 hinv))). apply nth_error_Some. congruence. }
-    apply nth_error_Some in hlt. destruct (nth_error s.(threads) n) as [t |] eqn:hn; [| congruence].
-    exists t. split; [reflexivity |]. split; [exact h1 |]. split; [exact h2 |].
-    destruct (nth_ok owns s n t hinv hn) as (_ & o' & _ & _ & _ & hno' & hok).
-    rewrite hno in hno'. injection hno' as <-.
-    exact (viewLocal _ layoutOk t _ _ (SameBytesTags_trustedStackRegion o t _ _ (proj1 hok) h2)).
-  Qed.
-
-  (* What it is. Take a group G, a state s that satisfies ThreadInvariant,
-     and a set of addresses r that contains what everything outside the
-     group may ever write, starting in s (ContainsGroupWritable). Take a
-     run from s to s' in which nothing in the group steps. Then
-     - every thread in the group is as thread_isolation says: its
-       registers, its program counter, its stack, its trusted stack and its
-       view are the same in s and s';
-     - the memories of s and s' are the same outside r.
-
-     What it is for. It is thread_isolation for a group. The first part
-     needs nothing of r. The second part is about the rest of the memory
-     that the group uses: shared memory that the others can never get a cap
-     with the Store permission to, such as the globals of a compartment
-     that only the group calls.
-
-     It is about runs in which the group does not step. isolate_isolation
-     (Isolate.v) is about runs in which it does. *)
-  Theorem group_isolation G r ls s s' :
-    ThreadInvariant owns s ->
-    ContainsGroupWritable (fun l => negb (G l)) r s ->
-    (forall l, In l ls -> G l = false) -> Run ls s s' ->
-    (forall n o, G (StepOfThread n) = true -> nth_error owns n = Some o ->
-       exists t,
-         nth_error s.(threads) n = Some t /\ nth_error s'.(threads) n = Some t /\
-           SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem) /\
-           viewThread s'.(mem) t = viewThread s.(mem) t) /\
-      SameOutside s.(mem) s'.(mem) r.
-  Proof.
-    intros hinv hC hnot hrun. split.
-    - intros n o hg hno. apply (thread_isolation n o ls s s' hinv hno); [| exact hrun].
-      intros hin. rewrite (hnot _ hin) in hg. discriminate hg.
-    - apply (group_writes (fun l => negb (G l)) r ls s s' hinv hC); [| exact hrun].
-      intros l hin. rewrite (hnot l hin). reflexivity.
+    intros hinv hno hne hstep.
+    destruct (label_cases l) as [(k & ->) | hl].
+    - assert (hk : n <> k) by congruence.
+      destruct hstep as (pre & t & t' & post & hl & hs & hst & hs').
+      split; [rewrite hs, hs'; apply nth_error_other; lia |].
+      assert (hn : nth_error s.(threads) k = Some t) by (rewrite hs, <- hl; apply nth_error_here).
+      destruct (nth_ok owns s k t hinv hn) as (opre & o' & opost & hsplit & hlen & _ & hok).
+      refine (thread_step_same_on owns layoutOk execValid sysValid opre o' opost o _ _ t _ _ t'
+                (proj1 hinv) (proj1 (proj2 hinv)) hsplit hok _ hst).
+      apply (nth_other_In opre o' opost n); [rewrite <- hsplit; exact hno | lia].
+    - pose proof (external_label l s s' hl hstep) as hsx.
+      split; [rewrite (external_threads s s' hsx); reflexivity |].
+      exact (external_same_on owns layoutOk deviceValid s s' o (proj1 hinv) (proj1 (proj2 hinv))
+               (nth_error_In _ _ hno) hsx).
   Qed.
 End EverWrites.

@@ -41,13 +41,16 @@ of thread isolation, confidentiality and noninterference.
 
 ## Proven
 
+The main theorems are all in [MainTheorems.v](MainTheorems.v). The files named
+below have the definitions and lemmas that they use.
+
 - Thread isolation ([ThreadIsolation.v](ThreadIsolation.v)), with the
   invariant preserved ([ThreadInvariantPreserved.v](ThreadInvariantPreserved.v)).
 - Thread confidentiality and noninterference ([ThreadConfidentiality.v](ThreadConfidentiality.v)).
-- Confidentiality for any number of steps of one thread, in terms of the caps
+- Noninterference for any number of steps of one thread, in terms of the caps
   it can ever reach ([EverReach.v](EverReach.v)), and the same for a group of
   threads and external events ([GroupEverReach.v](GroupEverReach.v)).
-- Isolation and noninterference for a group ([EverWrites.v](EverWrites.v) and
+- Isolation and confidentiality for a group ([EverWrites.v](EverWrites.v) and
   [GroupEverReach.v](GroupEverReach.v)): while nothing in it steps, its threads
   and the memory that only it can write stay the same, and what it has does not
   affect anything else.

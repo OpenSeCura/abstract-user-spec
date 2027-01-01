@@ -19,11 +19,11 @@ Import ListNotations.
 From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolation
   ThreadInvariantPreserved ThreadConfidentiality EverReach.
 
-(* Confidentiality for any number of steps of a group of threads and
+(* Noninterference for any number of steps of a group of threads and
    external events, which are steps of devices and of spill memory
    (StepExternal in Machine.v).
 
-   thread_confidentiality (EverReach.v) is about one thread running
+   thread_noninterference (MainTheorems.v) is about one thread running
    alone. It cannot allow other threads or external events in between:
    another thread may store a cap in shared memory, and this thread may
    then load it. So what one thread can ever reach may become bigger when
@@ -41,17 +41,13 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    The theorems, in the order they appear, after the helper lemmas:
    - GroupEverReachable_step: whatever a group can ever reach after a
      step of the group, it could already ever reach before the step;
-   - group_confidentiality: any number of steps of a group depend
-     only on the memory the group can ever depend on
-     (DependsOnEverGroup), and on the registers of the threads in the
-     group;
    - visible_DependsOnEverGroup: shared memory, and the stacks and
      trusted stacks of the group's threads, contain the memory the group
-     can ever depend on;
-   - thread_noninterference_from_group: thread_noninterference
-     (ThreadConfidentiality.v), proved from group_confidentiality;
-   - group_noninterference: what a group has does not affect anything
-     outside it, for as long as nothing in the group steps. *)
+     can ever depend on.
+   group_noninterference (MainTheorems.v) is proved from these: any number
+   of steps of a group depend only on the memory the group can ever depend
+   on (DependsOnEverGroup), and on the registers of the threads in the
+   group. *)
 
 Section GroupEverReach.
   Context `{layout : Layout}.
@@ -275,7 +271,7 @@ Section GroupEverReach.
      in s' is one it could already ever reach in s.
 
      What it is for. It is the induction step of
-     group_confidentiality. *)
+     group_noninterference (MainTheorems.v). *)
   Theorem GroupEverReachable_step l s s' :
     ThreadInvariant owns s -> G l = true -> StepLabelled l s s' ->
     forall c, GroupEverReachable s' c -> GroupEverReachable s c.
@@ -440,7 +436,7 @@ Section GroupEverReach.
       forall n, G (StepOfThread n) = true -> nth_error sB.(threads) n = nth_error sA.(threads) n.
 
   (* One step of the group *)
-  Lemma group_step_confidentiality rb rt l sA sB sA' :
+  Lemma group_step_noninterference rb rt l sA sB sA' :
     ThreadInvariant owns sA -> DependsOnEverGroup rb rt sA -> SameForGroup rb rt sA sB ->
     G l = true -> StepLabelled l sA sA' ->
     exists sB', StepLabelled l sB sB' /\ SameForGroup rb rt sA' sB'.
@@ -450,7 +446,7 @@ Section GroupEverReach.
       assert (hn : nth_error sA.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
       destruct (nth_ok sA n t hinv hn) as (opre & o & opost & _ & _ & _ & hok).
       pose proof (DependsOnEver_now _ _ _ _ (DependsOnEverGroup_thread rb rt sA n t hC hg hn)) as hread.
-      destruct (thread_step_confidentiality_reachable owns layoutOk execValid sysValid rb rt t _ _ sB.(mem) _ _ t'
+      destruct (thread_step_noninterference_reachable owns layoutOk execValid sysValid rb rt t _ _ sB.(mem) _ _ t'
                   (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) hread hsame hst)
         as (mB' & hstB & hsameB).
       assert (hB : nth_error sB.(threads) n = Some t) by (rewrite (hthr n hg); exact hn).
@@ -487,63 +483,10 @@ Section GroupEverReach.
       intros k hgk. simpl. rewrite hthrA. exact (hthr k hgk).
   Qed.
 
-  (* What it is. Take a state sA that satisfies ThreadInvariant, and two
-     sets of addresses rb and rt that contain what the group may ever
-     depend on, starting in sA (DependsOnEverGroup rb rt sA). Take
-     another state sB that is the same as far as the group can tell
-     (SameForGroup): the same globalRegs, the same threads in the group,
-     and a memory that agrees on the bytes at rb and the tags at rt.
-     Everything else may differ in any way.
-
-     Take a run from sA in which every step is in the group. Then the
-     same run (the same threads stepping in the same order, and the same
-     external events) can be taken from sB, and the final states are
-     again the same as far as the group can tell.
-
-     What it is for. It says what a group of threads and external events
-     does, for as long as nothing else happens, does not depend on:
-     - the registers of the threads that are not in the group;
-     - memory that nothing in the group can ever load or fetch from.
-       This has the stacks and trusted stacks of the threads that are
-       not in the group, and also shared memory, such as the globals of
-       a compartment that no thread of the group can ever call, or the
-       memory of a device that is not in the group.
-
-     Two cases of it:
-     - G has one thread and nothing else: one thread running alone,
-       as in thread_confidentiality (EverReach.v);
-     - G has everything but one thread: the case of
-       thread_noninterference (ThreadConfidentiality.v). There rb and rt
-       are everything outside that thread's stack and trusted stack and
-       spill memory. Here they may be smaller.
-       thread_noninterference_from_group below proves that theorem from
-       this one. *)
-  Theorem group_confidentiality rb rt ls sA sB sA' :
-    ThreadInvariant owns sA ->
-    DependsOnEverGroup rb rt sA ->
-    SameForGroup rb rt sA sB ->
-    (forall l, In l ls -> G l = true) ->
-    Run ls sA sA' ->
-    exists sB', Run ls sB sB' /\ SameForGroup rb rt sA' sB'.
-  Proof.
-    intros hinv hC hsame hls hrun. revert sB hinv hC hsame hls.
-    induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros sB hinv hC hsame hls.
-    - exists sB. split; [apply RunDone | exact hsame].
-    - assert (hg : G l = true) by (apply hls; left; reflexivity).
-      destruct (group_step_confidentiality rb rt l s sB s1 hinv hC hsame hg hstep) as (sB1 & hB & hsame1).
-      destruct (ih sB1) as (sB' & hrunB & hsame').
-      + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
-                 (StepLabelled_Step _ _ _ hstep)).
-      + exact (DependsOnEverGroup_step rb rt l s s1 hinv hg hstep hC).
-      + exact hsame1.
-      + intros l' hl'. apply hls. right. exact hl'.
-      + exists sB'. split; [exact (RunStep _ _ _ _ _ hB hrunB) | exact hsame'].
-  Qed.
-
   (* Take a set of addresses r that has all of shared memory and, for
      every thread in the group, its stack and its trusted stack. In a
      state that satisfies ThreadInvariant, r contains what the group may
-     ever depend on. So group_confidentiality can always be applied
+     ever depend on. So group_noninterference can always be applied
      with rb and rt both being such an r. Smaller sets, if they satisfy
      DependsOnEverGroup, say more. *)
   Lemma visible_DependsOnEverGroup r s :
@@ -576,104 +519,3 @@ Section GroupEverReach.
     - intros d _. split; intros a ha; exact (hsh a (deviceShared _ layoutOk d a ha)).
   Qed.
 End GroupEverReach.
-
-(* ------------------------------------------------------------------ *)
-(* Noninterference, from the group theorem                             *)
-(* ------------------------------------------------------------------ *)
-
-Section NoninterferenceFromGroup.
-  Context `{layout : Layout}.
-
-  (* The same as in the section above *)
-  Variable owns : list ThreadOwns.
-  Hypothesis layoutOk : LayoutOk owns.
-  Hypothesis execValid : ExecValid.
-  Hypothesis sysValid : SysValid.
-  Hypothesis deviceValid : DeviceValid.
-
-  (* A run does not change how many threads there are *)
-  Lemma run_length ls s s' : Run ls s s' -> length s'.(threads) = length s.(threads).
-  Proof.
-    induction 1 as [| l ls s s1 s' h _ ih]; [reflexivity |]. rewrite ih. destruct l as [n | d e |].
-    - destruct h as (pre & t & t' & post & _ & -> & _ & ->). rewrite !length_app. reflexivity.
-    - destruct h as [-> _]. reflexivity.
-    - destruct h as [-> _]. reflexivity.
-  Qed.
-
-  (* What it is. Exactly the statement of thread_noninterference
-     (ThreadConfidentiality.v), where it is explained. Here it is proved
-     from group_confidentiality, with
-     - the group G being every step except those of the thread with entry
-       oj: the steps of all the other threads, and all external events;
-     - rb and rt both being every address outside that thread's stack
-       and trusted stack and outside spill memory (outsideThread oj). By
-       visible_DependsOnEverGroup, that contains what the group may ever
-       depend on.
-
-     What it is for. It shows that thread_noninterference is one case of
-     group_confidentiality. The group theorem says more: rb and rt
-     may be smaller than outsideThread oj. They can leave out shared
-     memory that the group can never load or fetch from, such as the
-     globals of a compartment that no thread of the group can ever call.
-     So the run does not depend on that memory either. *)
-  Theorem thread_noninterference_from_group opre oj opost ls sA sB sA' :
-    owns = opre ++ oj :: opost ->
-    ThreadInvariant owns sA ->
-    SameExceptThread (length opre) oj sA sB ->
-    ~ In (StepOfThread (length opre)) ls ->
-    Run ls sA sA' ->
-    exists sB', Run ls sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
-  Proof.
-    intros hs hinv (hthr & hg & hm) hnot hrun.
-    destruct (split_to_nth _ _ _ hthr) as (hlt & hlen & hnth).
-    set (G := fun l => match l with StepOfThread n => negb (n =? length opre) | _ => true end).
-    assert (hG : forall n, G (StepOfThread n) = true <-> n <> length opre)
-      by (intros n; cbn; rewrite negb_true_iff; apply Nat.eqb_neq).
-    pose proof (proj1 hinv) as hown.
-    destruct (group_confidentiality owns layoutOk execValid sysValid deviceValid G
-                (outsideThread oj) (outsideThread oj) ls sA sB sA' hinv)
-      as (sB' & hrB & hg' & hm' & hn').
-    - apply (visible_DependsOnEverGroup owns layoutOk); [exact hinv | |].
-      + intros a [h1 h2]. unfold outsideThread.
-        rewrite h1, (h2 oj (this_In _ _ _ _ hs)). reflexivity.
-      + intros n o hgn hn a ha. apply hG in hgn.
-        apply (visible_outside owns layoutOk opre oj opost o hown hs); [| apply threadMemOf_visible; exact ha].
-        rewrite hs in hn. exact (nth_other_In opre oj opost n o hn hgn).
-    - split; [exact hg | split; [exact hm |]]. intros n hn. apply hnth. apply hG. exact hn.
-    - intros [n | d e |] hl; [| reflexivity | reflexivity]. apply hG. intros ->. exact (hnot hl).
-    - exact hrun.
-    - exists sB'. split; [exact hrB |]. split; [| split; [exact hg' | exact hm']].
-      pose proof (run_length _ _ _ hrun). pose proof (run_length _ _ _ hrB).
-      apply nth_to_split; [lia | lia |]. intros k hk. apply hn'. apply hG. exact hk.
-  Qed.
-
-  (* What it is. Take a group G, a state sA that satisfies ThreadInvariant,
-     and two sets of addresses rb and rt that contain what everything
-     outside the group may ever depend on, starting in sA
-     (DependsOnEverGroup). Take another state sB that is the same for
-     everything outside the group (SameForGroup). What the group has may
-     differ in any way: its threads' registers, stacks and trusted stacks,
-     and all other memory outside rb and rt.
-
-     Take a run from sA in which nothing in the group steps. Then the same
-     run can be taken from sB, and the final states are again the same for
-     everything outside the group.
-
-     What it is for. It is thread_noninterference for a group. It is
-     group_confidentiality for the group of everything outside G, and
-     is stated here because it is read the other way: as what the others
-     can learn of G. *)
-  Theorem group_noninterference G rb rt ls sA sB sA' :
-    ThreadInvariant owns sA ->
-    DependsOnEverGroup (fun l => negb (G l)) rb rt sA ->
-    SameForGroup (fun l => negb (G l)) rb rt sA sB ->
-    (forall l, In l ls -> G l = false) ->
-    Run ls sA sA' ->
-    exists sB', Run ls sB sB' /\ SameForGroup (fun l => negb (G l)) rb rt sA' sB'.
-  Proof.
-    intros hinv hC hsame hnot hrun.
-    apply (group_confidentiality owns layoutOk execValid sysValid deviceValid
-             (fun l => negb (G l)) rb rt ls sA sB sA' hinv hC hsame); [| exact hrun].
-    intros l hin. rewrite (hnot l hin). reflexivity.
-  Qed.
-End NoninterferenceFromGroup.

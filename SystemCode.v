@@ -19,14 +19,11 @@ Import ListNotations.
 From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolation ThreadConfidentiality.
 Set Primitive Projections.
 
-(* The system's code: no step changes it, and no thread reads it.
-
-   The theorems, in the order they appear:
-   - system_code_unchanged: no step changes the system's code;
-   - system_code_not_read: a step of a thread that has not entered the
-     system does not depend on the system's code;
-   - system_code_not_read_based_on_ThreadInvariant: the same as
-     system_code_not_read, stated on whole state invariants. *)
+(* The system's code: no step changes it, and no thread can learn what it
+   is. Those are system_code_unchanged and system_code_step_confidentiality
+   (MainTheorems.v). This file has the lemmas for their proofs, and
+   system_code_step_confidentiality_based_on_ThreadInvariant: the same as
+   system_code_step_confidentiality, stated on whole state invariants. *)
 
 Section SystemCode.
   Context `{layout : Layout}.
@@ -89,65 +86,43 @@ Section SystemCode.
         intros a ha. exact (proj2 (sysCodeShared _ layoutOk a ha) o hin).
   Qed.
 
-  (* No step changes the system's code. *)
-  Theorem system_code_unchanged s s' :
-    ThreadInvariant owns s -> Step s s' -> SameBytesTags sysCode sysCode s.(mem) s'.(mem).
-  Proof.
-    intros (hown & hmem & hthreads) [(pre & t & t' & post & hs & hstep & hs') | hext].
-    - rewrite hs in hthreads.
-      destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
-      exact (thread_step_sysCode o _ _ t _ _ t' hown (this_In _ _ _ _ hsplit) hmem hok hstep).
-    - apply (external_same_region owns layoutOk deviceValid s s' sysCode hmem hext (sysCodeWhole _ layoutOk)).
-      + intros a ha. exact (proj1 (sysCodeShared _ layoutOk a ha)).
-      + intros a ha _ hn. rewrite ha in hn. discriminate.
-  Qed.
-
   (* The addresses visible to the thread with entry o in owns (visibleTo,
      in ThreadConfidentiality.v), except those of the system's code *)
   Definition visibleExceptSysCode (o : ThreadOwns) : Addr -> bool :=
     fun a => visibleTo owns o a && negb (sysCode a).
 
-  (* thread_step_confidentiality with the system's code added to the hidden
-     addresses. It is only about a step that starts with the program
-     counter not at an address in the system's code; otherwise the step
-     is the system's own. *)
-  Theorem system_code_not_read o t g mA mB g' mA' t' :
-    OwnsOk owns -> In o owns -> MemOk owns mA -> ThreadOk owns o t mA ->
-    pcInSysCode (viewThread mA t).(pcc) = false ->
-    SameBytesTags (visibleExceptSysCode o) (visibleExceptSysCode o) mA mB ->
-    ThreadStep g mA t g' mA' t' ->
-    exists mB', ThreadStep g mB t g' mB' t' /\
-                  SameBytesTags (visibleExceptSysCode o) (visibleExceptSysCode o) mA' mB'.
+  (* What a step depends on, if the thread has not entered the system, is
+     visible to the thread and is not in the system's code *)
+  Lemma visibleExceptSysCode_DependsOn o t m :
+    In o owns -> MemOk owns m -> ThreadOk owns o t m ->
+    pcInSysCode (viewThread m t).(pcc) = false ->
+    DependsOn (visibleExceptSysCode o) (visibleExceptSysCode o) m t.
   Proof.
-    intros hown hin hmem hok hpc.
-    apply (thread_step_confidentiality_reachable owns layoutOk execValid sysValid
-             (visibleExceptSysCode o) (visibleExceptSysCode o)).
-    { exact (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))). }
-    unfold DependsOn, heldForExec. rewrite hpc.
+    intros hin hmem hok hpc. unfold DependsOn, heldForExec. rewrite hpc.
     pose proof (RegsOk_user owns _ _ (proj1 (proj2 hok)) hpc) as hall.
-    assert (hvis : forall c a, ReachableCap mA (heldAllRegs (viewThread mA t)) c -> isHandle c = false ->
+    assert (hvis : forall c a, ReachableCap m (heldAllRegs (viewThread m t)) c -> isHandle c = false ->
                                (infoOf c).(addrs) a = true -> visibleTo owns o a = true).
     { intros c a hr hh ha.
-      pose proof (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall c hr hh)
+      pose proof (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall c hr hh)
         as [hcok _].
       destruct (okAddrs _ _ _ hcok a ha) as [h | h].
       - apply threadMemOf_visible. unfold threadMemOf. rewrite h. reflexivity.
       - unfold visibleTo. rewrite (proj2 (sharedBool_spec owns a) h). apply orb_true_r. }
-    assert (hun : forall cu i, ReachableCap mA (heldAllRegs (viewThread mA t)) (Unsealed cu i) ->
+    assert (hun : forall cu i, ReachableCap m (heldAllRegs (viewThread m t)) (Unsealed cu i) ->
                                SubsetB i.(addrs) (visibleExceptSysCode o)).
     { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr eq_refl ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_unsealed cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr eq_refl)) ha es). }
+               (proj2 (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall _ hr eq_refl)) ha es). }
     assert (hent : forall cu i,
-               ReachableCap mA (heldAllRegs (viewThread mA t)) (Sealed (inr exportKey) cu i) ->
+               ReachableCap m (heldAllRegs (viewThread m t)) (Sealed (inr exportKey) cu i) ->
                SubsetB i.(addrs) (visibleExceptSysCode o)).
     { intros cu i hr a ha. unfold visibleExceptSysCode. rewrite (hvis _ a hr systemKeyNotExport ha). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
       exact (SysSealed_data exportKey cu i a
-               (proj2 (ReachableCap_ok owns o mA _ (capsizePos _ layoutOk) hin hmem hall _ hr systemKeyNotExport)) ha es). }
+               (proj2 (ReachableCap_ok owns o m _ (capsizePos _ layoutOk) hin hmem hall _ hr systemKeyNotExport)) ha es). }
     assert (hts : SubsetB (trustedStackRegion t) (visibleExceptSysCode o)).
-    { rewrite (trustedStackRegion_owns owns o t mA hok). intros a ha. unfold visibleExceptSysCode.
+    { rewrite (trustedStackRegion_owns owns o t m hok). intros a ha. unfold visibleExceptSysCode.
       pose proof (trustedStack_sub o a ha) as hoa.
       rewrite (threadMemOf_visible owns o a hoa). cbn.
       destruct (sysCode a) eqn:es; [| reflexivity]. exfalso.
@@ -160,10 +135,11 @@ Section SystemCode.
     - split; exact hts.
   Qed.
 
-  (* The same theorem as system_code_not_read, stated on whole states: it
-     assumes ThreadInvariant, the invariant of the full system, of the
-     state sA, and has the same structure as thread_step_isolation. *)
-  Theorem system_code_not_read_based_on_ThreadInvariant sA sA' :
+  (* The same theorem as system_code_step_confidentiality (MainTheorems.v),
+     stated on whole states: it assumes ThreadInvariant, the invariant of
+     the full system, of the state sA, and has the same structure as
+     thread_step_isolation. *)
+  Theorem system_code_step_confidentiality_based_on_ThreadInvariant sA sA' :
     ThreadInvariant owns sA -> StepThread sA sA' ->
     exists opre o opost pre t t' post,
       owns = opre ++ o :: opost /\ length opre = length pre /\
@@ -189,7 +165,9 @@ Section SystemCode.
     intros hpc sB preB postB hsB hg hsame.
     pose proof (this_In _ _ _ _ hsplit) as hin.
     rewrite <- hg in hstep.
-    destruct (system_code_not_read o t _ _ _ _ _ t' hown hin hmem hok hpc hsame hstep)
+    destruct (thread_step_noninterference_reachable owns layoutOk execValid sysValid _ _ t _ _ sB.(mem) _ _ t'
+                (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok))))
+                (visibleExceptSysCode_DependsOn o t _ hin hmem hok hpc) hsame hstep)
       as (mB' & hstepB & hsameB).
     exists {| mem := mB'; globalRegs := sA'.(globalRegs);
               threads := preB ++ t' :: postB |}.
