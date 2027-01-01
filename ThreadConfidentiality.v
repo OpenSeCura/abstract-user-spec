@@ -36,9 +36,10 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      (EverWrites.v has versions for any number of steps.)
    - thread_step_noninterference: the first theorem, with that memory
      replaced by everything visible to the thread (visibleTo). Unlike
-     the first, it can be applied step after step. (MainTheorems.v
-     has versions of the first for any number of steps: of one thread, and
-     of several threads and external events.)
+     the first, it can be applied step after step. (EverReach.v has a
+     version of the first for any number of steps of one thread, and
+     GroupEverReach.v for any number of steps of several threads and
+     external events.)
    - thread_step_noninterference_based_on_ThreadInvariant: the same as
      thread_step_noninterference, stated on whole state invariants;
    - thread_step_writes_based_on_ThreadInvariant: the same as
@@ -48,8 +49,8 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    - external_step_confidentiality: an external event does not depend on a
      thread's state (its registers, its stack and its trusted stack);
    - thread_step_confidentiality: the two above as one theorem, for any
-     step that is not a step of that thread. (thread_confidentiality in
-     MainTheorems.v is the same for any number of steps.) *)
+     step that is not a step of that thread;
+   - thread_confidentiality: the same for any number of steps. *)
 
 Section ThreadConfidentiality.
   Context `{layout : Layout}.
@@ -410,7 +411,7 @@ Section ThreadConfidentiality.
        addresses, and they need not: those addresses were outside rb and
        rt, where mA and mB may differ. If DependsOn still holds of rb
        and rt after the step, the theorem can be applied to the next
-       step. thread_noninterference (MainTheorems.v) does this for any
+       step. thread_noninterference (EverReach.v) does this for any
        number of steps of one thread: there rb and rt contain what the
        thread can ever depend on (DependsOnEver), which also has what
        the calls, returns and jumps above make reachable. That keeps
@@ -965,12 +966,38 @@ Section ThreadConfidentiality.
   | RunDone s : Run [] s s
   | RunStep l ls s s1 s' : StepLabelled l s s1 -> Run ls s1 s' -> Run (l :: ls) s s'.
 
-  (* A run does not change how many threads there are *)
-  Lemma run_length ls s s' : Run ls s s' -> length s'.(threads) = length s.(threads).
+  (* Take two states that differ only in the state of the thread with
+     entry oj and in spill memory (SameExceptThread), where sA satisfies
+     the invariant. Take a run from sA in which that thread does not
+     step. Then the same run (the same threads stepping in the same
+     order, and the same external events) can be taken from sB, and the
+     final states again differ only there.
+
+     So what a thread has in its registers, its stack and its trusted
+     stack does not affect anything else: the other threads' registers
+     and memory, shared memory, and globalRegs.
+
+     That thread must not step otherwise it may write what it has to shared
+     memory. *)
+  Theorem thread_confidentiality opre oj opost ls sA sB sA' :
+    owns = opre ++ oj :: opost ->
+    ThreadInvariant owns sA ->
+    SameExceptThread (length opre) oj sA sB ->
+    ~ In (StepOfThread (length opre)) ls ->
+    Run ls sA sA' ->
+    exists sB', Run ls sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
-    induction 1 as [| l ls s s1 s' h _ ih]; [reflexivity |]. rewrite ih. destruct l as [n | d e |].
-    - destruct h as (pre & t & t' & post & _ & -> & _ & ->). rewrite !length_app. reflexivity.
-    - destruct h as [-> _]. reflexivity.
-    - destruct h as [-> _]. reflexivity.
+    intros hsplit hinv hsame hnot hrun. revert sB hinv hsame hnot.
+    induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros sB hinv hsame hnot.
+    - exists sB. split; [apply RunDone | exact hsame].
+    - destruct (thread_step_confidentiality opre oj opost l s sB s1 hsplit hinv hsame) with (2 := hstep)
+        as (sB1 & hstepB & hsame1).
+      { intros ->. apply hnot. left. reflexivity. }
+      destruct (ih sB1) as (sB' & hrunB & hsame').
+      + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
+                 (StepLabelled_Step _ _ _ hstep)).
+      + exact hsame1.
+      + intros h. apply hnot. right. exact h.
+      + exists sB'. split; [exact (RunStep _ _ _ _ _ hstepB hrunB) | exact hsame'].
   Qed.
 End ThreadConfidentiality.

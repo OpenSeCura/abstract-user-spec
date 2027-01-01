@@ -442,7 +442,7 @@ Section ThreadInvariant.
         (* What it is. The system's code is made of whole cells, and no
            address of it is a device register.
 
-           What it is for. system_code_unchanged (MainTheorems.v) says no
+           What it is for. system_code_unchanged (SystemCode.v) says no
            step changes the system's code. A device step changes the
            device's memory, and what it can reach from the caps stored
            there. With this assumption neither has an address in the
@@ -494,7 +494,7 @@ Section ThreadInvariant.
         (* What it is. Read-only memory is shared, is made of whole
            cells, and has no address that is a device register.
 
-           What it is for. read_only_unchanged (MainTheorems.v) says no step
+           What it is for. read_only_unchanged (ReadOnly.v) says no step
            changes read-only memory. No thread has a cap with Store to
            it (condition 4 of CapOk), so no instruction writes it. The
            other things that write memory are system transitions, which

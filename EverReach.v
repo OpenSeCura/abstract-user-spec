@@ -37,11 +37,10 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    The theorems, in the order they appear, after the helper lemmas:
    - ThreadEverReachable_step: whatever a thread can ever reach after a
      step of its own, it could already ever reach before the step;
+   - thread_noninterference: any number of steps of a thread depend
+     only on the memory the thread can ever depend on (DependsOnEver);
    - visibleTo_DependsOnEver: everything visible to the thread
-     (visibleTo) contains the memory the thread can ever depend on.
-   thread_noninterference (MainTheorems.v) is proved from these: any number
-   of steps of a thread depend only on the memory the thread can ever
-   depend on (DependsOnEver). *)
+     (visibleTo) contains the memory the thread can ever depend on. *)
 
 Section EverReach.
   Context `{layout : Layout}.
@@ -579,7 +578,7 @@ Section EverReach.
      one that t could already ever reach in m.
 
      What it is for. It is the induction step of
-     thread_noninterference (MainTheorems.v).
+     thread_noninterference.
 
      Why it needs ThreadInvariant (of which it assumes OwnsOk, MemOk, and
      ThreadOk for this thread only). The theorem has to show that a step
@@ -742,10 +741,65 @@ Section EverReach.
   | TRStep g m t g1 m1 t1 g' m' t' :
       ThreadStep g m t g1 m1 t1 -> ThreadRun g1 m1 t1 g' m' t' -> ThreadRun g m t g' m' t'.
 
+  (* What it is. Take a thread t, with entry o in owns, in a memory mA
+     that satisfies the invariant for this thread (MemOk mA and ThreadOk
+     o t mA). Take two sets of addresses rb and rt that contain what the
+     thread may ever depend on, starting in mA: rb the bytes, rt the
+     tags (DependsOnEver rb rt mA t). Take another memory mB that agrees
+     with mA on the bytes at rb and the tags at rt (SameBytesTags). It
+     may differ in any way elsewhere.
+
+     Suppose the thread takes any number of steps from mA: globalRegs
+     becomes g', the memory mA', and the thread t'.
+
+     Then the thread can take the same number of steps from mB to the
+     same new globalRegs g', the same new thread t', and a new memory mB'
+     that agrees with mA' on the bytes at rb and the tags at rt.
+
+     What it is for. It is thread_step_noninterference_reachable for any
+     number of steps. In particular, what the thread does, for as long as
+     it runs alone, does not depend on:
+     - memory that it can only ever reach through caps with neither the
+       Load nor the Exec permission (for example a write-only cap);
+     - shared memory that it can never get a cap to, such as the globals
+       of a compartment that no chain of calls from this thread reaches.
+
+     What it does not say:
+     - It is about one thread running alone. If another thread or a
+       device steps in between, it may store a cap in shared
+       memory that this thread then loads, and the thread may then
+       depend on addresses that are not in rb or rt.
+       group_noninterference (GroupEverReach.v) is about several
+       threads and external events together.
+     - It does not separate the compartments the thread does call. Once
+       the thread can ever reach a compartment, that compartment's code
+       and globals are in rb for all the steps. For what one step
+       depends on, thread_step_noninterference_reachable says more. *)
+  Theorem thread_noninterference pre o post rb rt g mA t g' mA' t' :
+    OwnsOk owns -> owns = pre ++ o :: post ->
+    MemOk owns mA -> ThreadOk owns o t mA -> DependsOnEver rb rt mA t ->
+    forall mB, SameBytesTags rb rt mA mB ->
+    ThreadRun g mA t g' mA' t' ->
+    exists mB', ThreadRun g mB t g' mB' t' /\ SameBytesTags rb rt mA' mB'.
+  Proof.
+    intros hown hsplit hmem hok hC mB hs hrun. revert hmem hok hC mB hs.
+    induction hrun as [| g m t g1 m1 t1 g' m' t' hstep hrun ih];
+      intros hmem hok hC mB hs.
+    - exists mB. split; [constructor | exact hs].
+    - destruct (thread_step_noninterference_reachable owns layoutOk execValid sysValid rb rt t g m mB g1 m1 t1
+                  (PcOk_noSystem owns _ _ (proj2 (proj1 (proj2 hok)))) (DependsOnEver_now _ _ _ _ hC) hs hstep)
+        as (n1 & hB & hs1).
+      destruct (thread_step_preserved owns layoutOk execValid sysValid pre o post _ _ t _ _ t1 hown hmem hsplit hok hstep)
+        as [hmem1 hok1].
+      destruct (ih hmem1 hok1 (DependsOnEver_step pre o post _ _ _ _ _ _ _ _ hown hmem hsplit hok hstep hC) n1 hs1)
+        as (mB' & hr & hs').
+      exists mB'. split; [econstructor; eauto | exact hs'].
+  Qed.
+
   (* Everything visible to the thread (its stack, its trusted stack and
      shared memory) contains what the thread may ever depend on. So
-     thread_noninterference (MainTheorems.v) can always be applied with rb
-     and rt both being visibleTo o, and smaller sets, if they satisfy
+     thread_noninterference can always be applied with rb and rt
+     both being visibleTo o, and smaller sets, if they satisfy
      DependsOnEver, say more. *)
   Lemma visibleTo_DependsOnEver o t m :
     OwnsOk owns -> In o owns -> MemOk owns m -> ThreadOk owns o t m ->
