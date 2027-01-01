@@ -29,8 +29,8 @@ of thread isolation, confidentiality and noninterference.
   `CompartmentReturn`, `Fault`, and five helper functions (`GetThreadId`,
   `HasTrustedStackSpace`, `RecoverStack`, `ClearHandling` and
   `ResetFaults`). These are the atomic spec of the
-  nano-kernel's system calls, which will soon be implemented over CHERIoT in
-  [SpecCheriot](https://github.com/OpenSeCura/SpecCheriot).
+  nano-kernel's system calls, which are implemented over CHERIoT, and proved to
+  refine this spec, in [CheriotKernel](https://github.com/OpenSeCura/CheriotKernel).
 - **The system** is just the threads' state. A step is a step of any one
   thread, or an external event: a step of one device or of spill memory,
   which can happen at any time. This differs considerably from
@@ -69,7 +69,8 @@ files named below.
 ## Use of AI
 
 AI was used only to write the proofs, except in [EverReach.v](EverReach.v),
-[GroupEverReach.v](GroupEverReach.v) and [EverWrites.v](EverWrites.v), where it
+[GroupEverReach.v](GroupEverReach.v), [EverWrites.v](EverWrites.v),
+[Isolate.v](Isolate.v) and [MainTheorems.v](MainTheorems.v), where it
 also wrote the definitions and theorem statements, which humans then reviewed
 extensively. Humans wrote all the other definitions, the model and the other
 theorem statements.
