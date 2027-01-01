@@ -32,8 +32,8 @@ of thread isolation, confidentiality and noninterference.
   nano-kernel's system calls, which will soon be implemented over CHERIoT in
   [SpecCheriot](https://github.com/OpenSeCura/SpecCheriot).
 - **The system** is just the threads' state. A step is a step of any one
-  thread (or an external device event), so a context switch can happen at
-  any time. This differs considerably from
+  thread, or an external event: a step of one device or of spill memory,
+  which can happen at any time. This differs considerably from
   [cheriot-rtos](https://github.com/CHERIoT-Platform/cheriot-rtos), which
   inspired it: for example, here interrupts are never turned off. That would
   be needed only to switch threads, which is modeled implicitly rather than
@@ -50,6 +50,11 @@ of thread isolation, confidentiality and noninterference.
 - Any number of steps change only the memory that the threads and external
   events taking them can ever write, and never the registers, stack or trusted
   stack of a thread that does not step ([EverWrites.v](EverWrites.v)).
+- If nothing outside a group of threads and devices can ever write memory that
+  the group depends on, and the group never stores a cap where something outside
+  can load it, then nothing outside affects the group while running at the same
+  time, except through the global registers, the order in which the group's
+  threads and devices step, and its devices' events ([Isolate.v](Isolate.v)).
 - System code is never changed or read ([SystemCode.v](SystemCode.v)).
 - Read-only memory is never changed ([ReadOnly.v](ReadOnly.v)).
 - Compartment call/return pass only the intended caps ([CompartmentCall.v](CompartmentCall.v)).

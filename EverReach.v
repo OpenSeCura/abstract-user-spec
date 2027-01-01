@@ -200,9 +200,9 @@ Section EverReach.
 
   (* The caps the thread t can ever reach in memory m, by its own steps.
 
-     This is about the thread running alone. Another thread, or an
-     external event, may store a cap in shared memory that this thread
-     then loads, and that cap need not be in this set. GroupEverReachable
+     This is about the thread running alone. Another thread, or a
+     device, may store a cap in shared memory that this thread then
+     loads, and that cap need not be in this set. GroupEverReachable
      (GroupEverReach.v) is the set for several threads and external
      events together. *)
   Definition ThreadEverReachable (m : Memory) (t : Thread) : Cap -> Prop :=
@@ -601,7 +601,7 @@ Section EverReach.
      is sealed.
 
      What it does not say. It is about a step of this thread only. After
-     a step of another thread, or an external event, this thread may be
+     a step of another thread, or of a device, this thread may be
      able to reach caps it could not reach before, through shared
      memory. *)
   Theorem ThreadEverReachable_step pre o post g m t g' m' t' :
@@ -765,8 +765,8 @@ Section EverReach.
        of a compartment that no chain of calls from this thread reaches.
 
      What it does not say:
-     - It is about one thread running alone. If another thread or an
-       external event runs in between, it may store a cap in shared
+     - It is about one thread running alone. If another thread or a
+       device steps in between, it may store a cap in shared
        memory that this thread then loads, and the thread may then
        depend on addresses that are not in rb or rt.
        group_run_confidentiality (GroupEverReach.v) is about several

@@ -141,14 +141,20 @@ Class SystemParams `{CapDecode} := {
        nothing else (see ExecValid). *)
     sysCode : Addr -> bool;
 
-    (* The addresses of device registers (memory-mapped I/O).
+    (* The devices, for example a timer, a UART or a network card *)
+    Device : Type;
 
-       Threads read and write them through ordinary caps, like any other
-       memory. What is special is that they can change at any time,
-       without any thread executing. That is the external step below
-       (StepExternal). Caps may be stored here, and an external step may
-       use the caps it finds here (extHeld below). *)
-    deviceMem : Addr -> bool;
+    (* deviceMem d: the addresses of the registers of the device d
+       (memory-mapped I/O).
+
+       Threads, and other devices, read and write them through ordinary
+       caps, like any other memory. What is special is that d uses them
+       without a cap, and at any time, without any thread executing. That
+       is the device step below (StepDevice). Caps may be stored here,
+       and d may use the caps it finds here (deviceHeld below).
+
+       A device has no other state. *)
+    deviceMem : Device -> Addr -> bool;
 
     (* The addresses of the register spill areas of all threads together.
        On a real machine, when a thread is taken off the core, its
@@ -160,8 +166,8 @@ Class SystemParams `{CapDecode} := {
        - it is not part of any thread's trusted stack, even if the
          trusted-stack register's cap has addresses in it
          (trustedStackRegion below);
-       - it may change in any way when no thread executes (StepExternal
-         below).
+       - it may change in any way when no thread executes
+         (StepSpillMem below).
        The spec does not say which part is which thread's, nor what is
        stored there. *)
     spillMem : Addr -> bool;
@@ -354,18 +360,20 @@ Section Machine.
       sys : Bytes -> Memory -> Thread -> SysOutcome ->
             option (Bytes * Memory * Thread);
 
-      (* What happens outside the threads: a device changing its
-         registers, an interrupt, time passing. The spec does not say
+      (* What makes a device step, and is not in memory or in the global
+         registers: for example a byte or a packet that arrives, time
+         passing, or a signal from another device. The spec does not say
          what an event is. *)
       Event : Type;
 
-      (* One external event: from the event, the global registers and
-         the memory, it gives the new global registers and the new
-         memory. It is a function, so an event has one result.
+      (* One step of a device: from the device, the event, the global
+         registers and the memory, it gives the new global registers and
+         the new memory. It is a function, so a device step has one
+         result.
 
-         The spec does not say what ext is. ExtValid below says what
-         every ext must satisfy. *)
-      ext : Event -> Bytes -> Memory -> Bytes * Memory
+         The spec does not say what device is. DeviceValid below says
+         what every device must satisfy. *)
+      device : Device -> Event -> Bytes -> Memory -> Bytes * Memory
     }.
   Context {layout : Layout}.
 
@@ -1004,16 +1012,30 @@ Section Machine.
         ThreadStep s.(globalRegs) s.(mem) t s'.(globalRegs) s'.(mem) t' /\
         s'.(threads) = pre ++ t' :: post.
 
-  (* An external event: a device changes its registers, an interrupt,
-     time passing, or a context switch saves registers in spill memory.
-     No thread executes.
+  (* A device steps. No thread executes.
      - The threads are the same.
-     - For some event e, ext gives the new globalRegs and the new
-       memory.
-     ExtValid below says what ext may change and what it may read. *)
-  Definition StepExternal (s s' : State) : Prop :=
+     - For some device d and some event e, device gives the new
+       globalRegs and the new memory.
+     DeviceValid below says what a device may change and what it may
+     read. It may change globalRegs in any way: for example, a step of
+     the timer moves the cycle counter. *)
+  Definition StepDevice (s s' : State) : Prop :=
     s'.(threads) = s.(threads) /\
-      exists e, ext e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem)).
+      exists d e, device d e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem)).
+
+  (* A step of spill memory: spill memory changes, in any way. No thread
+     executes. On a real machine it changes when the registers of a
+     thread that is taken off the core are saved there. In this spec a
+     thread's registers are always in its thread record, so all that is
+     left is the change of spill memory. *)
+  Definition StepSpillMem (s s' : State) : Prop :=
+    s'.(threads) = s.(threads) /\ s'.(globalRegs) = s.(globalRegs) /\
+      SameOutside s.(mem) s'.(mem) spillMem.
+
+  (* An external event: a step in which no thread executes. It is a step
+     of a device or of spill memory. *)
+  Definition StepExternal (s s' : State) : Prop :=
+    StepDevice s s' \/ StepSpillMem s s'.
 
   Definition Step (s s' : State) : Prop :=
     StepThread s s' \/ StepExternal s s'.
@@ -1157,47 +1179,43 @@ Section Machine.
             exists m2', sys g m2 t o = Some (g', m2', t') /\ SameBytesTags rb rt m' m2').
 
   (* ---------------------------------------------------------------- *)
-  (* What any external event must satisfy                             *)
+  (* What any device must satisfy                                     *)
   (* ---------------------------------------------------------------- *)
 
-  (* Every address of the cell is in device memory. *)
-  Definition DeviceCell (ca : CapAddr) : Prop :=
-    forall a, In a (capAddrBytes ca) -> deviceMem a = true.
+  (* Every address of the cell is in the memory of the device d *)
+  Definition DeviceCell (d : Device) (ca : CapAddr) : Prop :=
+    forall a, In a (capAddrBytes ca) -> deviceMem d a = true.
 
-  (* The caps an external event starts with: those stored in device
-     memory when it happens. No others: in particular, an event cannot
-     make a cap to device memory itself. *)
-  Definition extHeld (m : Memory) (c : Cap) : Prop :=
-    exists ca, DeviceCell ca /\ readCap m ca = Some c.
+  (* The caps the device d starts a step with: those stored in its memory
+     at that time. No others: in particular, it cannot make a cap to its
+     memory itself, and it has no use of the caps stored in another
+     device's memory unless it can load them. *)
+  Definition deviceHeld (d : Device) (m : Memory) (c : Cap) : Prop :=
+    exists ca, DeviceCell d ca /\ readCap m ca = Some c.
 
-  (* The event also accesses device memory directly, without a cap. From
-     m1 to m2 it changes device memory only, and a cap it stores there is
-     one it could reach at the start (in m), and is not Local. *)
-  Definition DeviceUpdate (m m1 m2 : Memory) : Prop :=
-    SameOutside m1 m2 deviceMem /\
-      forall ca d, readCap m2 ca = Some d ->
-                   SameCapAddr m1 m2 ca \/
-                     (DeviceCell ca /\ ReachableCap m (extHeld m) d /\
-                        capCanBeStored d Label.Global = true).
+  (* The device also accesses its own memory directly, without a cap.
+     From m1 to m' it changes that memory only, and a cap it stores there
+     is one it could reach at the start (in m), and is not Local. *)
+  Definition DeviceUpdate (d : Device) (m m1 m' : Memory) : Prop :=
+    SameOutside m1 m' (deviceMem d) /\
+      forall ca c, readCap m' ca = Some c ->
+                   SameCapAddr m1 m' ca \/
+                     (DeviceCell d ca /\ ReachableCap m (deviceHeld d m) c /\
+                        capCanBeStored c Label.Global = true).
 
-  (* What ExecValid says of an instruction's use of memory, with extHeld
-     in place of the caps in the thread's registers, except that
-     - the event also reads and writes device memory directly;
-     - it may also change spill memory in any way (from m2 to m'), and
-       what it does elsewhere does not depend on spill memory (rb and rt
-       have none of it). *)
-  Definition ExtValid : Prop :=
-    forall e g m g' m',
-      ext e g m = (g', m') ->
-      (exists m1 m2, ValidMemUpdate m (extHeld m) m1 /\
-                       DeviceUpdate m m1 m2 /\ SameOutside m2 m' spillMem) /\
+  (* What ExecValid says of an instruction's use of memory, with
+     deviceHeld in place of the caps in the thread's registers, except
+     that the device also reads and writes its own memory directly *)
+  Definition DeviceValid : Prop :=
+    forall d e g m g' m',
+      device d e g m = (g', m') ->
+      (exists m1, ValidMemUpdate m (deviceHeld d m) m1 /\ DeviceUpdate d m m1 m') /\
         (forall (rb rt : Addr -> bool) mB,
-            SubsetB deviceMem rb -> SubsetB deviceMem rt ->
-            (forall a, ReachableAddr m (extHeld m) a Perm.Load -> rb a = true) ->
-            (forall cu i, ReachableCap m (extHeld m) (Unsealed cu i) ->
+            SubsetB (deviceMem d) rb -> SubsetB (deviceMem d) rt ->
+            (forall a, ReachableAddr m (deviceHeld d m) a Perm.Load -> rb a = true) ->
+            (forall cu i, ReachableCap m (deviceHeld d m) (Unsealed cu i) ->
                           hasPerm i Perm.Load -> hasPerm i Perm.LoadCap ->
                           SubsetB i.(addrs) rt) ->
-            (forall a, rb a = true \/ rt a = true -> spillMem a = false) ->
             SameBytesTags rb rt m mB ->
-            exists mB', ext e g mB = (g', mB') /\ SameBytesTags rb rt m' mB').
+            exists mB', device d e g mB = (g', mB') /\ SameBytesTags rb rt m' mB').
 End Machine.

@@ -26,7 +26,7 @@ Section ReadOnly.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   Hypothesis sysValid : SysValid.
-  Hypothesis extValid : ExtValid.
+  Hypothesis deviceValid : DeviceValid.
 
   (* An instruction does not change it *)
   Lemma exec_readOnly o g m t g1 m1 t1 out :
@@ -46,7 +46,7 @@ Section ReadOnly.
                          (RegsOk_user owns _ _ hregs epc) _ hr eq_refl)) a hia ha hs).
   Qed.
 
-  (* Neither does any step, of a thread or external *)
+  (* Neither does any step: a step of a thread, or an external event *)
   Theorem read_only_unchanged s s' :
     ThreadInvariant owns s -> Step s s' ->
     SameBytesTags readOnlyMem readOnlyMem s.(mem) s'.(mem).
@@ -65,17 +65,16 @@ Section ReadOnly.
           apply (SameOutside_SameOn (threadMemOf o) readOnlyMem m1 m'
                    (sys_same_outside owns o t1 m1 m' _ out hok1 hsys) (readOnlyWhole _ layoutOk)).
           intros a ha. exact (proj2 (readOnlyShared _ layoutOk a ha) o hin).
-    - destruct hext as (_ & e & hext).
-      destruct (extValid _ _ _ _ _ hext) as ((m1 & m2 & hupd & (hdev & _) & hsp) & _).
-      apply (SameBytesTags_trans readOnlyMem _ m1);
-        [| apply (SameBytesTags_trans readOnlyMem _ m2)].
+    - destruct hext as [(_ & d & e & hstep) | (_ & _ & hsp)].
+      2: { apply (SameOutside_SameOn spillMem readOnlyMem _ _ hsp (readOnlyWhole _ layoutOk)).
+           intros a ha. exact (proj1 (readOnlyShared _ layoutOk a ha)). }
+      destruct (deviceValid _ _ _ _ _ _ hstep) as ((m1 & hupd & (hdev & _)) & _).
+      apply (SameBytesTags_trans readOnlyMem _ m1).
       + apply (update_same_on_unreachable readOnlyMem _ _ _ hupd (readOnlyWhole _ layoutOk)).
         intros a ha (cu & i & hr & hs & hia).
-        exact (okReadOnly _ _ _ (proj1 (extReachable_ok owns _ _ layoutOk hmem hr eq_refl)) a hia ha hs).
-      + apply (SameOutside_SameOn deviceMem readOnlyMem m1 _ hdev (readOnlyWhole _ layoutOk)).
-        intros a ha. destruct (deviceMem a) eqn:ed; [| reflexivity].
-        destruct (readOnlyNotDevice _ layoutOk a ha ed).
-      + apply (SameOutside_SameOn spillMem readOnlyMem m2 _ hsp (readOnlyWhole _ layoutOk)).
-        intros a ha. exact (proj1 (readOnlyShared _ layoutOk a ha)).
+        exact (okReadOnly _ _ _ (proj1 (deviceReachable_ok owns d _ _ layoutOk hmem hr eq_refl)) a hia ha hs).
+      + apply (SameOutside_SameOn (deviceMem d) readOnlyMem m1 _ hdev (readOnlyWhole _ layoutOk)).
+        intros a ha. destruct (deviceMem d a) eqn:ed; [| reflexivity].
+        destruct (readOnlyNotDevice _ layoutOk d a ha ed).
   Qed.
 End ReadOnly.

@@ -35,8 +35,8 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    - group_run_writes: the same for a group of threads and external
      events (ContainsGroupWritable);
    - visible_ContainsGroupWritable: shared memory, the stacks and trusted
-     stacks of the group's threads and, if the group has external events,
-     spill memory, contain the memory the group can ever write;
+     stacks of the group's threads, and spill memory if the group has
+     steps of it, contain the memory the group can ever write;
    - run_isolation: thread_isolation (ThreadIsolation.v) for any number
      of steps: a run in which a thread does not step leaves that thread's
      registers, program counter, stack and trusted stack unchanged. *)
@@ -52,8 +52,8 @@ Section EverWrites.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   (* ---------------------------------------------------------------- *)
   (* Helpers                                                           *)
@@ -209,8 +209,8 @@ Section EverWrites.
        of a compartment that no chain of calls from this thread reaches.
 
      What it does not say. It is about one thread running alone. Another
-     thread or an external event may store a cap in shared memory that
-     this thread then loads and writes through. group_run_writes below is
+     thread or a device may store a cap in shared memory that this
+     thread then loads and writes through. group_run_writes below is
      about several threads and external events together. *)
   Theorem thread_run_writes pre o post r g m t g' m' t' :
     OwnsOk owns -> owns = pre ++ o :: post ->
@@ -243,9 +243,10 @@ Section EverWrites.
           that has the Store permission;
        2. for every thread in the group, every address of its trusted
           stack;
-       3. if the group has external events, every address of device
-          memory, which an event writes directly, without a cap, and of
-          spill memory, which an event may change in any way.
+       3. for every device in the group, every address of its memory,
+          which the device writes directly, without a cap;
+       4. if the group has steps of spill memory, every address of
+          spill memory.
        r may have more addresses than these.
 
        1 and 2 are those of ContainsEverWritable, for all the threads in
@@ -255,7 +256,8 @@ Section EverWrites.
                     SubsetB i.(addrs) r) /\
       (forall n t, G (StepOfThread n) -> nth_error s.(threads) n = Some t ->
                    SubsetB (trustedStackRegion t) r) /\
-      (HasEvents G -> SubsetB deviceMem r /\ SubsetB spillMem r).
+      (forall d, HasDevice G d -> SubsetB (deviceMem d) r) /\
+      (G StepOfSpillMem -> SubsetB spillMem r).
 
     (* One step of the group changes memory only at addresses in r, and
        afterwards r still contains what the group may ever write *)
@@ -263,12 +265,12 @@ Section EverWrites.
       ThreadInvariant owns s -> G l -> StepLabelled l s s' -> ContainsGroupWritable r s ->
       SameOutside s.(mem) s'.(mem) r /\ ContainsGroupWritable r s'.
     Proof.
-      intros hinv hg hstep (h1 & h2 & h3).
-      pose proof (GroupEverReachable_step owns layoutOk execValid sysValid extValid G l s s' hinv hg hstep) as hev.
+      intros hinv hg hstep (h1 & h2 & h3 & h4).
+      pose proof (GroupEverReachable_step owns layoutOk execValid sysValid deviceValid G l s s' hinv hg hstep) as hev.
       assert (hgoal : SameOutside s.(mem) s'.(mem) r /\
         forall n t, G (StepOfThread n) -> nth_error s'.(threads) n = Some t ->
                     SubsetB (trustedStackRegion t) r).
-      { destruct l as [n | e].
+      { destruct l as [n | d e |].
         - pose proof hstep as (pre & t & t' & post & hl & hs & hst & hs').
           assert (hn : nth_error s.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
           destruct (nth_ok owns s n t hinv hn) as (opre & o & opost & hsplit & _ & _ & hok).
@@ -282,19 +284,20 @@ Section EverWrites.
           + destruct (other_view owns layoutOk execValid sysValid n s s' k tk hinv hstep hk hnk)
               as [hnk0 _]. exact (h2 k tk hgk hnk0).
         - destruct hstep as (hthr & hext).
-          assert (hE : HasEvents G) by (exists e; exact hg).
-          destruct (h3 hE) as [hd hsp].
+          assert (hd : HasDevice G d) by (exists e; exact hg).
           split.
-          + destruct (extValid _ _ _ _ _ hext) as ((m1 & m2 & hupd & (hdev & _) & hspill) & _).
+          + destruct (deviceValid _ _ _ _ _ _ hext) as ((m1 & hupd & (hdev & _)) & _).
             apply (SameOutside_trans r _ m1).
             { apply (update_writes r _ _ _ hupd). intros cu i hr. apply (h1 cu i).
-              revert hr. apply Reach_EverReachable. intros c hc. apply ERefl. right. auto. }
-            apply (SameOutside_trans r _ m2).
-            * exact (SameOutside_weaken _ _ _ _ hdev hd).
-            * exact (SameOutside_weaken _ _ _ _ hspill hsp).
-          + intros k tk hgk hnk. rewrite hthr in hnk. exact (h2 k tk hgk hnk). }
+              revert hr. apply Reach_EverReachable. intros c hc. apply ERefl. right.
+              exists d. auto. }
+            exact (SameOutside_weaken _ _ _ _ hdev (h3 d hd)).
+          + intros k tk hgk hnk. rewrite hthr in hnk. exact (h2 k tk hgk hnk).
+        - destruct hstep as (hthr & _ & hso).
+          split; [exact (SameOutside_weaken _ _ _ _ hso (h4 hg)) |].
+          intros k tk hgk hnk. rewrite hthr in hnk. exact (h2 k tk hgk hnk). }
       destruct hgoal as (hso & hthr).
-      split; [exact hso |]. split; [| split; [exact hthr | exact h3]].
+      split; [exact hso |]. split; [| split; [exact hthr | split; [exact h3 | exact h4]]].
       intros cu i hr. exact (h1 cu i (hev _ hr)).
     Qed.
 
@@ -310,7 +313,8 @@ Section EverWrites.
          group;
        - shared memory that nothing in the group can ever get a cap with
          the Store permission to, such as the globals of a compartment
-         that no thread of the group can ever call.
+         that no thread of the group can ever call, or the memory of a
+         device that is not in the group.
 
        With group_run_confidentiality (GroupEverReach.v), the group
        neither depends on memory it can never read, nor changes memory it
@@ -318,7 +322,8 @@ Section EverWrites.
 
        What it does not say. Steps that are not in the group are not
        allowed in the run. A thread that is not in the group may change
-       any memory it can write, and may pass the group a cap. *)
+       any memory it can write, and may pass the group a cap. Isolate.v
+       says when such steps do not matter. *)
     Theorem group_run_writes r ls s s' :
       ThreadInvariant owns s -> ContainsGroupWritable r s ->
       (forall l, In l ls -> G l) -> Run ls s s' ->
@@ -330,14 +335,14 @@ Section EverWrites.
       - destruct (ContainsGroupWritable_step r l s s1 hinv (hls l (or_introl eq_refl)) hstep hC)
           as (hso & hC1).
         apply (SameOutside_trans r _ s1.(mem) _ hso). apply ih; [| exact hC1 |].
-        + exact (thread_invariant_preserved owns layoutOk execValid sysValid extValid _ _ hinv
+        + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
                    (StepLabelled_Step _ _ _ hstep)).
         + intros l' hl'. apply hls. right. exact hl'.
     Qed.
 
     (* Take a set of addresses r that has all of shared memory, for every
-       thread in the group its stack and its trusted stack and, if the
-       group has external events, spill memory. In a state that satisfies
+       thread in the group its stack and its trusted stack, and spill
+       memory if the group has steps of it. In a state that satisfies
        ThreadInvariant, r contains what the group may ever write. So
        group_run_writes can always be applied with such an r. Smaller
        sets, if they satisfy ContainsGroupWritable, say more. *)
@@ -345,10 +350,10 @@ Section EverWrites.
       ThreadInvariant owns s ->
       (forall a, SharedAddr owns a -> r a = true) ->
       (forall n o, G (StepOfThread n) -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
-      (HasEvents G -> SubsetB spillMem r) ->
+      (G StepOfSpillMem -> SubsetB spillMem r) ->
       ContainsGroupWritable r s.
     Proof.
-      intros hinv hsh hown hsp. split; [| split].
+      intros hinv hsh hown hsp. split; [| split; [| split; [| exact hsp]]].
       - intros cu i hr _ a ha.
         destruct (GroupEverReachable_addr owns layoutOk G s _ a hinv hr eq_refl ha) as [(n & o & hg & hn & h) | h].
         + apply (hown n o hg hn). unfold threadMemOf. rewrite h. reflexivity.
@@ -356,8 +361,7 @@ Section EverWrites.
       - intros n t hg hn. destruct (nth_ok owns s n t hinv hn) as (pre & o & post & _ & _ & hno & hok).
         rewrite (trustedStackRegion_owns owns o t _ hok). intros a ha.
         apply (hown n o hg hno). apply trustedStack_sub. exact ha.
-      - intros hE. split; [| exact (hsp hE)].
-        intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
+      - intros d _ a ha. exact (hsh a (deviceShared _ layoutOk d a ha)).
     Qed.
   End Group.
 
@@ -375,9 +379,9 @@ Section EverWrites.
      - its view is the same.
 
      What it is for. It is thread_isolation (ThreadIsolation.v) for any
-     number of steps: nothing the other threads do, and nothing an
-     external event does, changes this thread's registers, stack, trusted
-     stack or view, however long they run.
+     number of steps: nothing the other threads do, and no external
+     event, changes this thread's registers, stack, trusted stack or
+     view, however long they run.
 
      Nothing about what can be reached is needed. The addresses it is
      about are fixed by owns, and ThreadInvariant holds after every step. *)
@@ -395,12 +399,12 @@ Section EverWrites.
     { revert hinv hnot. induction hrun as [s | l ls s s1 s' hstep hrun ih]; intros hinv hnot.
       - split; [reflexivity | split; reflexivity].
       - destruct ih as (ih1 & ih2).
-        + exact (thread_invariant_preserved owns layoutOk execValid sysValid extValid _ _ hinv
+        + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
                    (StepLabelled_Step _ _ _ hstep)).
         + intros h. apply hnot. right. exact h.
         + assert (h1 : nth_error s1.(threads) n = nth_error s.(threads) n /\
                        SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s1.(mem)).
-          { destruct l as [k | e].
+          { destruct (label_cases l) as [(k & ->) | hl].
             - assert (hk : n <> k) by (intros ->; apply hnot; left; reflexivity).
               destruct hstep as (pre & t & t' & post & hl & hs & hst & hs').
               split; [rewrite hs, hs'; apply nth_error_other; lia |].
@@ -409,10 +413,10 @@ Section EverWrites.
               refine (thread_step_same_on owns layoutOk execValid sysValid opre o' opost o _ _ t _ _ t'
                         (proj1 hinv) (proj1 (proj2 hinv)) hsplit hok _ hst).
               apply (nth_other_In opre o' opost n); [rewrite <- hsplit; exact hno | lia].
-            - destruct hstep as (hthr & hext). split; [rewrite hthr; reflexivity |].
-              apply (external_same_on owns layoutOk extValid s s1 o (proj1 hinv) (proj1 (proj2 hinv))
-                       (nth_error_In _ _ hno)).
-              split; [exact hthr | exists e; exact hext]. }
+            - pose proof (external_label l s s1 hl hstep) as hsx.
+              split; [rewrite (external_threads s s1 hsx); reflexivity |].
+              exact (external_same_on owns layoutOk deviceValid s s1 o (proj1 hinv) (proj1 (proj2 hinv))
+                       (nth_error_In _ _ hno) hsx). }
           destruct h1 as (h1 & h2).
           split; [rewrite ih1; exact h1 | exact (SameBytesTags_trans _ _ _ _ h2 ih2)]. }
     destruct h as (h1 & h2).

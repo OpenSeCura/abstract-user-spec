@@ -20,8 +20,10 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant.
 Set Primitive Projections.
 
 (* Thread isolation: a step of one thread leaves every other thread's
-   memory, and so its view, unchanged. An external event leaves every
-   thread's memory and view unchanged.
+   state (its registers, its stack and its trusted stack), and so its
+   view, unchanged. An external event, which is a step of a device or of
+   spill memory (StepExternal in Machine.v), leaves every thread's state
+   and view unchanged.
 
    The theorem is thread_isolation, at the end of this file. Everything
    before it is lemmas for its proof. *)
@@ -38,15 +40,15 @@ Section ThreadIsolation.
        Machine.v).
      - sysValid: the assumption about system transitions (SysValid in
        Machine.v).
-     - extValid: the assumption about external events (ExtValid in
+     - deviceValid: the assumption about devices (DeviceValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   (* ---------------------------------------------------------------- *)
   (* Lists                                                             *)
@@ -417,7 +419,11 @@ Section ThreadIsolation.
         rewrite (hal a b (same_cell ca a b ha hb)). exact hrb.
   Qed.
 
-  (* An external step changes nothing in a region that is outside spill
+  (* An external event changes no thread *)
+  Lemma external_threads s s' : StepExternal s s' -> s'.(threads) = s.(threads).
+  Proof. intros [[h _] | [h _]]; exact h. Qed.
+
+  (* An external event changes nothing in a region that is outside spill
      memory and is either not shared or in the system's code *)
   Lemma external_same_region s s' r :
     MemOk owns s.(mem) -> StepExternal s s' -> WholeCells r ->
@@ -425,84 +431,76 @@ Section ThreadIsolation.
     (forall a, r a = true -> SharedAddr owns a -> sysCode a = false -> False) ->
     SameBytesTags r r s.(mem) s'.(mem).
   Proof.
-    intros hmem (_ & e & hext) hal hns hr.
-    destruct (extValid _ _ _ _ _ hext) as ((m1 & m2 & hupd & (hdev & _) & hsp) & _).
-    apply (SameBytesTags_trans r _ m1); [| apply (SameBytesTags_trans r _ m2)].
+    intros hmem [(_ & d & e & hdev) | (_ & _ & hsp)] hal hns hr.
+    2: exact (SameOutside_SameOn spillMem r _ _ hsp hal hns).
+    destruct (deviceValid _ _ _ _ _ _ hdev) as ((m1 & hupd & (hown & _)) & _).
+    apply (SameBytesTags_trans r _ m1).
     - apply (update_same_on_unreachable r _ _ _ hupd hal).
       intros a ha (cu & i & hreach & _ & hia).
-      destruct (extReachable_addr owns _ cu i a layoutOk hmem hreach hia) as [h1 h2].
+      destruct (deviceReachable_addr owns d _ cu i a layoutOk hmem hreach hia) as [h1 h2].
       exact (hr a ha h1 h2).
-    - apply (SameOutside_SameOn deviceMem r m1 m2 hdev hal).
-      intros a ha. destruct (deviceMem a) eqn:ed; [| reflexivity].
-      destruct (hr a ha (deviceShared _ layoutOk a ed)).
-      destruct (sysCode a) eqn:es; [destruct (sysCodeNotDevice _ layoutOk a es ed) | reflexivity].
-    - exact (SameOutside_SameOn spillMem r m2 _ hsp hal hns).
+    - apply (SameOutside_SameOn (deviceMem d) r m1 _ hown hal).
+      intros a ha. destruct (deviceMem d a) eqn:ed; [| reflexivity].
+      destruct (hr a ha (deviceShared _ layoutOk d a ed)).
+      destruct (sysCode a) eqn:es; [destruct (sysCodeNotDevice _ layoutOk d a es ed) | reflexivity].
   Qed.
 
-  (* An external event forges no cap: outside spill memory, a cap in
-     memory afterwards was there before, or the event could reach it from
-     the caps already in device memory. *)
-  Lemma external_caps e g m g' m' ca c b :
-    ext e g m = (g', m') -> readCap m' ca = Some c ->
-    In b (capAddrBytes ca) -> spillMem b = false ->
+  (* A device forges no cap: a cap in memory after its step was there
+     before, or the device could reach it from the caps already in its
+     memory. *)
+  Lemma device_caps d e g m g' m' ca c b :
+    device d e g m = (g', m') -> readCap m' ca = Some c ->
+    In b (capAddrBytes ca) ->
     SameCapAddr m m' ca \/
-      (ReachableCap m (extHeld m) c /\ (MemOk owns m -> SharedAddr owns b)).
+      (ReachableCap m (deviceHeld d m) c /\ (MemOk owns m -> SharedAddr owns b)).
   Proof.
-    intros hext hrd hb hsb.
-    destruct (extValid _ _ _ _ _ hext) as ((m1 & m2 & (hcap & _) & (_ & hdev) & hsb2 & hst2) & _).
-    assert (hns : forall a, In a (capAddrBytes ca) -> spillMem a = false).
-    { intros a ha. rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)). exact hsb. }
-    assert (hs2 : SameCapAddr m2 m' ca).
-    { split; [exact (hst2 ca hns) | intros a ha; exact (hsb2 a (hns a ha))]. }
+    intros hstep hrd hb.
+    destruct (deviceValid _ _ _ _ _ _ hstep) as ((m1 & (hcap & _) & (_ & hdev)) & _).
     assert (htr : forall x y z, SameCapAddr x y ca -> SameCapAddr y z ca -> SameCapAddr x z ca).
     { intros x y z [h1 h2] [h3 h4]. split; [congruence |].
       intros a ha. rewrite (h2 a ha). exact (h4 a ha). }
-    assert (hrd2 : readCap m2 ca = Some c) by (rewrite (readCap_same _ _ _ hs2); exact hrd).
-    destruct (hdev ca c hrd2) as [hs1 | (hdc & hreach & _)].
-    - assert (hrd1 : readCap m1 ca = Some c) by (rewrite (readCap_same _ _ _ hs1); exact hrd2).
+    destruct (hdev ca c hrd) as [hs1 | (hdc & hreach & _)].
+    - assert (hrd1 : readCap m1 ca = Some c) by (rewrite (readCap_same _ _ _ hs1); exact hrd).
       destruct (hcap ca c hrd1) as [hsame | (hreach & cu & i & hri & (_ & _ & hcov & _))].
-      + left. exact (htr _ _ _ hsame (htr _ _ _ hs1 hs2)).
+      + left. exact (htr _ _ _ hsame hs1).
       + right. split; [exact hreach |]. intros hmem.
-        exact (proj1 (extReachable_addr owns _ cu i b layoutOk hmem hri (hcov b hb))).
-    - right. split; [exact hreach |]. intros _. exact (deviceShared _ layoutOk b (hdc b hb)).
+        exact (proj1 (deviceReachable_addr owns d _ cu i b layoutOk hmem hri (hcov b hb))).
+    - right. split; [exact hreach |]. intros _. exact (deviceShared _ layoutOk d b (hdc b hb)).
   Qed.
 
-  (* So whatever a thread can reach after an external event, it could
-     have reached before from what it holds together with the caps
-     already in device memory. *)
-  Theorem external_no_forging e g m g' m' o held0 :
-    MemOk owns m -> In o owns -> ext e g m = (g', m') ->
-    (forall c, held0 c -> CapOk owns (stackOf o) c) ->
-    forall c, ReachableCap m' held0 c ->
-              ReachableCap m (fun x => held0 x \/ extHeld m x) c.
+  (* What is reachable from some caps is reachable from more *)
+  Lemma ReachableCap_more m (held held' : Cap -> Prop) c :
+    (forall x, held x -> held' x) -> ReachableCap m held c -> ReachableCap m held' c.
   Proof.
-    intros hmem hin hext hheld.
-    set (R0 := fun x => held0 x \/ extHeld m x).
-    assert (hmono : forall x, ReachableCap m (extHeld m) x -> ReachableCap m R0 x).
-    { intros x h. induction h as [x hx | y _ ih z yz | x _ ihx y z hl | x _ ihx y _ ihy z hs
-                                 | x _ ihx y _ ihy z hu | y _ ih z hk].
-      - apply Refl. right. exact hx.
-      - exact (StepRestrict _ _ y ih z yz).
-      - exact (StepLoadCap _ _ x ihx y z hl).
-      - exact (StepSeal _ _ x ihx y ihy z hs).
-      - exact (StepUnseal _ _ x ihx y ihy z hu).
-      - exact (StepLink _ _ y ih z hk). }
-    assert (hok : forall x, ReachableCap m R0 x -> CapOk owns (stackOf o) x).
-    { apply (ReachableCap_ok owns o m R0 (capsizePos _ layoutOk) hin hmem).
-      intros x [hx | hx]; [exact (hheld x hx) |].
-      apply (CapOk_noAddrs owns o x hin). apply (extReachable_ok owns m x layoutOk hmem).
-      apply Refl. exact hx. }
+    intros hsub h. induction h as [x hx | y _ ih z yz | x _ ihx y z hl | x _ ihx y _ ihy z hs
+                                  | x _ ihx y _ ihy z hu | y _ ih z hk].
+    - exact (Refl _ _ x (hsub x hx)).
+    - exact (StepRestrict _ _ y ih z yz).
+    - exact (StepLoadCap _ _ x ihx y z hl).
+    - exact (StepSeal _ _ x ihx y ihy z hs).
+    - exact (StepUnseal _ _ x ihx y ihy z hu).
+    - exact (StepLink _ _ y ih z hk).
+  Qed.
+
+  (* Whatever a thread can reach after a step of a device, it could
+     have reached before from what it holds together with the caps
+     already in the device's memory. *)
+  Theorem device_no_forging d e g m g' m' held0 :
+    device d e g m = (g', m') ->
+    forall c, ReachableCap m' held0 c ->
+              ReachableCap m (fun x => held0 x \/ deviceHeld d m x) c.
+  Proof.
+    intros hext.
+    set (R0 := fun x => held0 x \/ deviceHeld d m x).
+    assert (hmono : forall x, ReachableCap m (deviceHeld d m) x -> ReachableCap m R0 x)
+      by (intros x; apply ReachableCap_more; intros y hy; right; exact hy).
     intros c h. induction h as [x hx | y _ ih z yz | x _ ihx y z hl | x _ ihx y _ ihy z hs
                                | x _ ihx y _ ihy z hu | y _ ih z hk].
     - apply Refl. left. exact hx.
     - exact (StepRestrict _ _ y ih z yz).
     - destruct hl as (cx & a & ca & -> & hl & hlc & hcov & hrd & ->).
       destruct (cell_nonempty ca (capsizePos _ layoutOk)) as (b & hb).
-      assert (hsb : spillMem b = false).
-      { destruct (okAddrs _ _ _ (proj1 (hok _ ihx eq_refl)) b (hcov b hb)) as [hst | hsh]; [| exact (proj1 hsh)].
-        destruct (spillMem b) eqn:es; [| reflexivity].
-        destruct (spillNotStack _ layoutOk b o es hin hst). }
-      destruct (external_caps _ _ _ _ _ ca y b hext hrd hb hsb) as [hsame | [hreach _]].
+      destruct (device_caps _ _ _ _ _ _ ca y b hext hrd hb) as [hsame | [hreach _]].
       + apply (StepLoadCap _ _ _ ihx y). exists cx, a, ca.
         rewrite (readCap_same _ _ _ hsame). auto 10.
       + apply (StepRestrict _ _ y (hmono y hreach)). apply attenuateCap_Restrict.
@@ -511,7 +509,62 @@ Section ThreadIsolation.
     - exact (StepLink _ _ y ih z hk).
   Qed.
 
-  (* An external step changes no thread's stack or trusted stack *)
+  (* A step of spill memory changes no cap in a cell that has an address
+     outside spill memory *)
+  Lemma spill_mem_cell s s' ca b :
+    StepSpillMem s s' -> In b (capAddrBytes ca) -> spillMem b = false ->
+    SameCapAddr s.(mem) s'.(mem) ca.
+  Proof.
+    intros (_ & _ & hbytes & htags) hb hsb.
+    assert (hns : forall a, In a (capAddrBytes ca) -> spillMem a = false).
+    { intros a ha. rewrite (spillWhole _ layoutOk a b (same_cell ca a b ha hb)). exact hsb. }
+    split; [exact (htags ca hns) | intros a ha; exact (hbytes a (hns a ha))].
+  Qed.
+
+  (* Whatever a thread can reach after a step of spill memory, it could
+     have reached before. The step may store any cap in spill memory, but
+     the thread can reach no cap with an address there. *)
+  Theorem spill_mem_no_forging s s' o held0 :
+    MemOk owns s.(mem) -> In o owns -> StepSpillMem s s' ->
+    (forall c, held0 c -> CapOk owns (stackOf o) c) ->
+    forall c, ReachableCap s'.(mem) held0 c -> ReachableCap s.(mem) held0 c.
+  Proof.
+    intros hmem hin hcs hheld.
+    pose proof (ReachableCap_ok owns o s.(mem) held0 (capsizePos _ layoutOk) hin hmem hheld) as hok.
+    intros c h. induction h as [x hx | y _ ih z yz | x _ ihx y z hl | x _ ihx y _ ihy z hs
+                               | x _ ihx y _ ihy z hu | y _ ih z hk].
+    - exact (Refl _ _ x hx).
+    - exact (StepRestrict _ _ y ih z yz).
+    - destruct hl as (cx & a & ca & -> & hl & hlc & hcov & hrd & ->).
+      destruct (cell_nonempty ca (capsizePos _ layoutOk)) as (b & hb).
+      assert (hsb : spillMem b = false).
+      { destruct (okAddrs _ _ _ (proj1 (hok _ ihx eq_refl)) b (hcov b hb)) as [hst | hsh]; [| exact (proj1 hsh)].
+        destruct (spillMem b) eqn:es; [| reflexivity].
+        destruct (spillNotStack _ layoutOk b o es hin hst). }
+      apply (StepLoadCap _ _ _ ihx y). exists cx, a, ca.
+      rewrite (readCap_same _ _ _ (spill_mem_cell s s' ca b hcs hb hsb)). auto 10.
+    - exact (StepSeal _ _ x ihx y ihy z hs).
+    - exact (StepUnseal _ _ x ihx y ihy z hu).
+    - exact (StepLink _ _ y ih z hk).
+  Qed.
+
+  (* The two above as one theorem, for any external event: whatever a
+     thread can reach after it, it could have reached before from what it
+     holds together with the caps already in the memory of the devices. *)
+  Theorem external_no_forging s s' o held0 :
+    MemOk owns s.(mem) -> In o owns -> StepExternal s s' ->
+    (forall c, held0 c -> CapOk owns (stackOf o) c) ->
+    forall c, ReachableCap s'.(mem) held0 c ->
+              ReachableCap s.(mem) (fun x => held0 x \/ exists d, deviceHeld d s.(mem) x) c.
+  Proof.
+    intros hmem hin [(_ & d & e & hstep) | hcs] hheld c hc.
+    - refine (ReachableCap_more _ _ _ c _ (device_no_forging _ _ _ _ _ _ held0 hstep c hc)).
+      intros x [hx | hx]; [left; exact hx | right; exists d; exact hx].
+    - refine (ReachableCap_more _ _ _ c _ (spill_mem_no_forging s s' o held0 hmem hin hcs hheld c hc)).
+      intros x hx. left. exact hx.
+  Qed.
+
+  (* An external event changes no thread's stack or trusted stack *)
   Lemma external_same_on s s' o :
     OwnsOk owns -> MemOk owns s.(mem) -> In o owns -> StepExternal s s' ->
     SameBytesTags (threadMemOf o) (threadMemOf o) s.(mem) s'.(mem).
@@ -550,9 +603,10 @@ Section ThreadIsolation.
      - For every other thread ti: its view is the same before and after
        the step.
 
-     Second alternative: an external event happened (it may have changed
-     device memory, shared memory reachable from the caps stored there,
-     and spill memory). Then no thread stepped, and the step changed
+     Second alternative: an external event happened. A step of a device
+     may have changed the device's own memory, and shared memory
+     reachable from the caps stored there. A step of spill memory may
+     have changed spill memory. No thread stepped, and the step changed
      nothing of any thread. In the order of the statement:
      - s'.(threads) = s.(threads): every thread's registers are
        unchanged.
@@ -561,9 +615,9 @@ Section ThreadIsolation.
      - For every thread ti: its view is the same before and after the
        step.
 
-     What it is for. It is the isolation property itself: nothing a
-     thread does, and nothing an external event does, changes another thread's
-     registers, stack, trusted stack or view.
+     What it is for. It is the isolation property itself: no step of a
+     thread, and no external event, changes another thread's registers,
+     stack, trusted stack or view.
 
      What it does not say:
      - Shared memory may change. Every thread can read and write it.
@@ -611,7 +665,7 @@ Section ThreadIsolation.
       destruct hex as (oi & hk & (htsp & _)).
       exact (viewLocal _ layoutOk ti _ _ (SameBytesTags_trustedStackRegion oi ti _ _ htsp (hsame oi hk))).
     - right.
-      split; [exact (proj1 hext) |]. split.
+      split; [exact (external_threads s s' hext) |]. split.
       + intros oi hin. exact (external_same_on s s' oi hown hmem hin hext).
       + intros ti hti.
         destruct (Forall2_In_r _ _ _ _ hthreads hti) as (oi & hin & (htsp & _)).
@@ -623,16 +677,12 @@ Section ThreadIsolation.
      alternative, for a state that has at least one thread.
 
      Why s.(threads) <> [] is needed. The conclusion names the thread
-     that stepped ("there exist pre, t, post with s.(threads) = pre ++
-     t :: post"), so it asserts that a thread exists.
-     - Before external events were added, a step was always a thread
-       stepping, and that needs a thread. So with no threads there was
-       no step at all: the premise Step s s' was false, and nothing had
-       to be shown.
-     - Now a step can also be an external event, which needs no thread.
-       So with no threads the premise Step s s' can hold, while the
-       conclusion, which names a thread, cannot.
-     Requiring at least one thread rules that case out.
+     that stepped ("there exist pre, t, post with
+     s.(threads) = pre ++ t :: post"), so it asserts that a thread
+     exists. An external event does not need a thread to change the
+     state. So with no threads the premise Step s s' can hold, while the
+     conclusion, which names a thread, cannot. Requiring at least one
+     thread rules that case out.
 
      How to read it for an external event. No thread stepped. The
      statement still holds by taking any thread as t, with t' = t:

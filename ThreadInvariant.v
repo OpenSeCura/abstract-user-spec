@@ -58,8 +58,9 @@ Section ThreadInvariant.
     }.
 
   (* The addresses of a thread's stack, of its trusted stack, and of both
-     together. (region gives the addresses in an unsealed cap, and no
-     addresses for anything else.)
+     together, which the comments call the thread's memory. (region gives
+     the addresses in an unsealed cap, and no addresses for anything
+     else.)
      The trusted stack is the addresses in trustedStackCap that are not
      in spill memory, the same as trustedStackRegion in Machine.v. *)
   Definition stackOf (o : ThreadOwns) : Addr -> bool := region (inl o.(wholeStackCap)).
@@ -442,34 +443,44 @@ Section ThreadInvariant.
            address of it is a device register.
 
            What it is for. system_code_unchanged (SystemCode.v) says no
-           step changes the system's code. An external step changes
-           device memory, and what it can reach from the caps stored
+           step changes the system's code. A device step changes the
+           device's memory, and what it can reach from the caps stored
            there. With this assumption neither has an address in the
            system's code. Whole cells are also needed
            for a thread's step: writing one byte clears the tag of its
            whole cell, so a cell partly in the system's code could lose
            its tag by a write to its other part. *)
         sysCodeWhole : WholeCells sysCode;
-        sysCodeNotDevice : forall a, sysCode a = true -> deviceMem a = true -> False;
+        sysCodeNotDevice : forall d a, sysCode a = true -> deviceMem d a = true -> False;
 
         (* What it is. Every address of the device registers is shared.
 
-           What it is for. An external step changes device memory, and
+           What it is for. A device step changes the device's memory, and
            what it can reach from the caps stored there, without any
            thread executing. With this assumption device memory is part
            of shared memory, so by MemOk those caps reach only shared
-           memory. So an external step changes no thread's stack and no
+           memory. So a device step changes no thread's stack and no
            thread's trusted stack: it changes nothing of any thread. *)
-        deviceShared : forall a, deviceMem a = true -> SharedAddr a;
+        deviceShared : forall d a, deviceMem d a = true -> SharedAddr a;
+
+        (* What it is. No address is in the memory of two devices, and the
+           memory of each device is made of whole cells.
+
+           What it is for. It makes the memory of a device its own: another
+           device can use it only through a cap. Whole cells are needed
+           because writing one byte clears the tag of its whole cell. So
+           with a cell partly in the memory of each of two devices, one
+           could clear a tag in the other's memory without a cap. *)
+        deviceDisjoint : forall d d' a, deviceMem d a = true -> deviceMem d' a = true -> d = d';
+        deviceWhole : forall d, WholeCells (deviceMem d);
 
         (* What it is. Spill memory is made of whole cells, and no
            address of it is in any thread's stack. (By the definition of
            the trusted stack, no address of it is in any thread's
            trusted stack either.)
 
-           What it is for. An external step may change spill memory in
-           any way, including storing any cap there. With this
-           assumption:
+           What it is for. A step of spill memory may change it in any
+           way, including storing any cap there. With this assumption:
            - it changes no thread's stack and no thread's trusted stack;
            - by the definition of "shared", and condition 1 of CapOk,
              no thread has a cap with an address in spill memory. So no
@@ -487,13 +498,14 @@ Section ThreadInvariant.
            changes read-only memory. No thread has a cap with Store to
            it (condition 4 of CapOk), so no instruction writes it. The
            other things that write memory are system transitions, which
-           write only one thread's stack and trusted stack, and external
-           steps, which also write device memory and spill memory. With
-           this assumption none of those is read-only. Whole cells are
-           needed as for the system's code. *)
+           write only one thread's stack and trusted stack, device steps,
+           which also write device memory, and steps of spill memory,
+           which write only spill memory. With this assumption none of
+           those is read-only. Whole cells are needed as for the system's
+           code. *)
         readOnlyShared : forall a, readOnlyMem a = true -> SharedAddr a;
         readOnlyWhole : WholeCells readOnlyMem;
-        readOnlyNotDevice : forall a, readOnlyMem a = true -> deviceMem a = true -> False;
+        readOnlyNotDevice : forall d a, readOnlyMem a = true -> deviceMem d a = true -> False;
 
         (* What it is. If readEntry on reference r returns header comp,
            then
@@ -850,22 +862,22 @@ Section ThreadInvariant.
         + intros hs. exfalso. exact (SysSealed_noSystem_unsealed cy i (proj2 IHy') hs).
     Qed.
 
-    (* Everything an external event can reach is Ok in shared memory *)
-    Lemma extReachable_ok m c :
-      LayoutOk -> MemOk m -> ReachableCap m (extHeld m) c -> CapOk noAddrs c.
+    (* Everything a device can reach is Ok in shared memory *)
+    Lemma deviceReachable_ok d m c :
+      LayoutOk -> MemOk m -> ReachableCap m (deviceHeld d m) c -> CapOk noAddrs c.
     Proof.
-      intros hl hmem. apply (ReachableCap_shared_ok m (extHeld m) (capsizePos hl) hmem).
+      intros hl hmem. apply (ReachableCap_shared_ok m (deviceHeld d m) (capsizePos hl) hmem).
       intros c' (ca & hca & hrd). destruct (cell_nonempty ca (capsizePos hl)) as (b & hb).
-      apply (proj1 (hmem ca c' b hrd hb) (deviceShared hl b (hca b hb))).
+      apply (proj1 (hmem ca c' b hrd hb) (deviceShared hl d b (hca b hb))).
       destruct (sysCode b) eqn:hs; [| reflexivity].
-      destruct (sysCodeNotDevice hl b hs (hca b hb)).
+      destruct (sysCodeNotDevice hl d b hs (hca b hb)).
     Qed.
 
-    Lemma extReachable_addr m cu i a :
-      LayoutOk -> MemOk m -> ReachableCap m (extHeld m) (Unsealed cu i) ->
+    Lemma deviceReachable_addr d m cu i a :
+      LayoutOk -> MemOk m -> ReachableCap m (deviceHeld d m) (Unsealed cu i) ->
       i.(addrs) a = true -> SharedAddr a /\ sysCode a = false.
     Proof.
-      intros hl hmem hr ha. pose proof (extReachable_ok m _ hl hmem hr eq_refl) as [h1 h2]. split.
+      intros hl hmem hr ha. pose proof (deviceReachable_ok d m _ hl hmem hr eq_refl) as [h1 h2]. split.
       - destruct (okAddrs _ _ h1 a ha) as [e | e]; [discriminate e | exact e].
       - destruct (sysCode a) eqn:hs; [| reflexivity].
         exfalso. exact (SysSealed_unsealed cu i a h2 ha hs).

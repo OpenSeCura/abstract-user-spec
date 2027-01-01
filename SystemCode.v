@@ -39,8 +39,8 @@ Section SystemCode.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   Lemma SameBytesTags_refl r m : SameBytesTags r r m m.
   Proof. split; reflexivity. Qed.
@@ -97,7 +97,7 @@ Section SystemCode.
     - rewrite hs in hthreads.
       destruct (Forall2_split _ _ _ _ _ hthreads) as (opre & o & opost & hsplit & hpre & hok & hpost).
       exact (thread_step_sysCode o _ _ t _ _ t' hown (this_In _ _ _ _ hsplit) hmem hok hstep).
-    - apply (external_same_region owns layoutOk extValid s s' sysCode hmem hext (sysCodeWhole _ layoutOk)).
+    - apply (external_same_region owns layoutOk deviceValid s s' sysCode hmem hext (sysCodeWhole _ layoutOk)).
       + intros a ha. exact (proj1 (sysCodeShared _ layoutOk a ha)).
       + intros a ha _ hn. rewrite ha in hn. discriminate.
   Qed.

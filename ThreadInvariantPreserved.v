@@ -36,15 +36,15 @@ Section ThreadInvariantPreserved.
        Machine.v).
      - sysValid: the assumption about system transitions (SysValid in
        Machine.v).
-     - extValid: the assumption about external events (ExtValid in
+     - deviceValid: the assumption about devices (DeviceValid in
        Machine.v). *)
   Variable owns : list ThreadOwns.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   Local Abbreviation CapOk := (CapOk owns).
   Local Abbreviation ValOk := (ValOk owns).
@@ -687,12 +687,12 @@ Section ThreadInvariantPreserved.
      - ThreadOk holds of every thread in the new memory: of the thread
        that stepped, with its new registers and new frames, and of
        every other thread, which the step did not change.
-     The step may be a thread stepping or an external event (see Step
-     in Machine.v). In an external event no thread stepped. A cap it
-     stores outside spill memory is one it could reach from the caps in
-     device memory, so it satisfies CapOk noAddrs, and the cell it is
-     stored in is shared. Spill cells may change in any way, but MemOk
-     says nothing about them. So MemOk still holds.
+     The step may be one of a thread, or an external event (see Step in
+     Machine.v). In an external event no thread stepped.
+     A cap that a device stores is one it could reach from the caps in
+     its memory, so it satisfies CapOk noAddrs, and the cell it is stored
+     in is shared. A step of spill memory may change spill cells in any
+     way, but MemOk says nothing about them. So MemOk still holds.
 
      What it is for. thread_isolation assumes the invariant of the
      state before a step. This theorem supplies that assumption for the
@@ -738,26 +738,32 @@ Section ThreadInvariantPreserved.
       + apply (Forall2_impl_In _ _ _ _ hpost). intros ok tk hk. apply hother.
         apply in_or_app. right. exact hk.
     - (* an external event *)
-      pose proof (proj1 hext) as hthr.
+      pose proof (external_threads s s' hext) as hthr.
       split; [exact hown | split].
-      + (* A changed cell holds a cap the event could reach, so it is Ok in
-           shared memory, and the cell itself is shared. *)
+      + (* A changed cell outside spill memory holds a cap the device could
+           reach, so it is Ok in shared memory, and the cell itself is
+           shared. *)
         intros ca c b hrd hb.
         destruct (spillMem b) eqn:hsb.
         { split.
           - intros [hns _] _. rewrite hns in hsb. discriminate.
           - intros o hin hst. exfalso. exact (spillNotStack _ layoutOk b o hsb hin hst). }
-        destruct hext as (_ & e & hext).
-        destruct (external_caps owns layoutOk extValid _ _ _ _ _ ca c b hext hrd hb hsb)
-          as [hsame | [hreach hshared]].
+        assert (hc : SameCapAddr s.(mem) s'.(mem) ca \/
+                       ((exists d, ReachableCap s.(mem) (deviceHeld d s.(mem)) c) /\ SharedAddr owns b)).
+        { destruct hext as [(_ & d & e & hdev) | hcs].
+          - destruct (device_caps owns layoutOk deviceValid _ _ _ _ _ _ ca c b hdev hrd hb) as [h | [h1 h2]].
+            + left. exact h.
+            + right. split; [exists d; exact h1 | exact (h2 hmem)].
+          - left. exact (spill_mem_cell owns layoutOk s s' ca b hcs hb hsb). }
+        destruct hc as [hsame | [(d & hreach) hshared]].
         * rewrite <- (readCap_same _ _ _ hsame) in hrd. exact (hmem ca c b hrd hb).
-        * specialize (hshared hmem). split.
-          -- intros _ _. exact (extReachable_ok owns _ c layoutOk hmem hreach).
+        * split.
+          -- intros _ _. exact (deviceReachable_ok owns d _ c layoutOk hmem hreach).
           -- intros o hin hst. exfalso. pose proof (proj2 hshared o hin) as hn.
              unfold threadMemOf in hn. rewrite hst in hn. discriminate.
       + rewrite hthr.
         apply (Forall2_impl_In _ _ _ _ hthreads). intros ok tk hk (htsp & hheld & hframes).
-        pose proof (external_same_on owns layoutOk extValid s s' ok hown hmem hk hext) as hsame.
+        pose proof (external_same_on owns layoutOk deviceValid s s' ok hown hmem hk hext) as hsame.
         pose proof (viewLocal _ layoutOk tk _ _ (SameBytesTags_trustedStackRegion ok tk _ _ htsp hsame)) as hv.
         split; [exact htsp | split].
         * rewrite hv. exact hheld.

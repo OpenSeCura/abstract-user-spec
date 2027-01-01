@@ -44,8 +44,8 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
      thread_step_writes, stated on whole state invariants;
    - other_thread_not_read: a step of a thread does not depend on
      another thread's memory;
-   - external_confidentiality: an external step does not depend on a
-     thread's memory;
+   - external_confidentiality: an external event does not depend on a
+     thread's state (its registers, its stack and its trusted stack);
    - step_confidentiality: the two above as one theorem, for any step
      that is not a step of that thread;
    - thread_noninterference: the same for any number of steps. *)
@@ -61,8 +61,8 @@ Section ThreadConfidentiality.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   (* The address a is shared: SharedAddr, as a bool *)
   Definition sharedBool (a : Addr) : bool :=
@@ -725,36 +725,58 @@ Section ThreadConfidentiality.
     exact (visibleTo_readable o t mA hown (others_In _ _ _ _ _ hsplit hin) hmem hok).
   Qed.
 
-  (* An external event depends only on shared memory: if two memories
-     agree on a set r that has all of shared memory and none of spill
-     memory, they agree on r after the same event *)
-  Lemma ext_transfer r e g mA mB g' mA' :
-    MemOk owns mA ->
-    (forall a, SharedAddr owns a -> r a = true) -> (forall a, r a = true -> spillMem a = false) ->
-    SameBytesTags r r mA mB -> ext e g mA = (g', mA') ->
-    exists mB', ext e g mB = (g', mB') /\ SameBytesTags r r mA' mB'.
+  (* A device depends only on shared memory: if two memories agree on a
+     set r that has all of shared memory, they agree on r after the same
+     step of the device *)
+  Lemma device_transfer r d e g mA mB g' mA' :
+    MemOk owns mA -> (forall a, SharedAddr owns a -> r a = true) ->
+    SameBytesTags r r mA mB -> device d e g mA = (g', mA') ->
+    exists mB', device d e g mB = (g', mB') /\ SameBytesTags r r mA' mB'.
   Proof.
-    intros hmem hsh hns hsame hext.
-    destruct (extValid _ _ _ _ _ hext) as (_ & hread).
+    intros hmem hsh hsame hstep.
+    destruct (deviceValid _ _ _ _ _ _ hstep) as (_ & hread).
     apply (hread r r mB).
-    - intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
-    - intros a ha. exact (hsh a (deviceShared _ layoutOk a ha)).
+    - intros a ha. exact (hsh a (deviceShared _ layoutOk d a ha)).
+    - intros a ha. exact (hsh a (deviceShared _ layoutOk d a ha)).
     - intros a (cu & i & hr & _ & ha).
-      exact (hsh a (proj1 (extReachable_addr owns _ cu i a layoutOk hmem hr ha))).
+      exact (hsh a (proj1 (deviceReachable_addr owns d _ cu i a layoutOk hmem hr ha))).
     - intros cu i hr _ _ a ha.
-      exact (hsh a (proj1 (extReachable_addr owns _ cu i a layoutOk hmem hr ha))).
-    - intros a [h | h]; exact (hns a h).
+      exact (hsh a (proj1 (deviceReachable_addr owns d _ cu i a layoutOk hmem hr ha))).
     - exact hsame.
   Qed.
 
-  (* What a step is: a step of the n-th thread (counting from 0), or
-     the external event e *)
+  (* A step of spill memory does not depend on memory at all: if it can
+     change mA to mA', it can make the same change to spill memory in any
+     mB. If mA and mB agree on some addresses, the new memories do too. *)
+  Lemma spill_mem_transfer rb rt mA mB mA' :
+    SameOutside mA mA' spillMem -> SameBytesTags rb rt mA mB ->
+    exists mB', SameOutside mB mB' spillMem /\ SameBytesTags rb rt mA' mB'.
+  Proof.
+    intros [hb ht] [sb st].
+    exists {| readByte := fun a => if spillMem a then mA'.(readByte) a else mB.(readByte) a;
+              readTag := fun ca => if existsb spillMem (capAddrBytes ca) then mA'.(readTag) ca
+                                   else mB.(readTag) ca |}.
+    split; split; cbn.
+    - intros a ha. rewrite ha. reflexivity.
+    - intros ca hca. destruct (existsb spillMem (capAddrBytes ca)) eqn:e; [| reflexivity].
+      apply existsb_exists in e. destruct e as (a & ha & hs). rewrite (hca a ha) in hs. discriminate.
+    - intros a ha. destruct (spillMem a) eqn:e; [reflexivity |].
+      rewrite <- (hb a e). exact (sb a ha).
+    - intros ca hca. destruct (existsb spillMem (capAddrBytes ca)) eqn:e; [reflexivity |].
+      rewrite <- ht; [exact (st ca hca) |]. intros a ha. destruct (spillMem a) eqn:hs; [| reflexivity].
+      assert (h : existsb spillMem (capAddrBytes ca) = true) by (apply existsb_exists; exists a; auto).
+      congruence.
+  Qed.
+
+  (* What a step is: a step of the n-th thread (counting from 0), a step
+     of the device d with the event e, or a step of spill memory *)
   Inductive Label :=
   | StepOfThread (n : nat)
-  | StepOfEvent (e : Event).
+  | StepOfDevice (d : Device) (e : Event)
+  | StepOfSpillMem.
 
-  (* StepThread and StepExternal (Machine.v), with the thread or the
-     event named by the label l *)
+  (* StepThread, StepDevice and StepSpillMem (Machine.v), with the
+     thread, or the device and the event, named by the label l *)
   Definition StepLabelled (l : Label) (s s' : State) : Prop :=
     match l with
     | StepOfThread n =>
@@ -762,17 +784,35 @@ Section ThreadConfidentiality.
           length pre = n /\ s.(threads) = pre ++ t :: post /\
             ThreadStep s.(globalRegs) s.(mem) t s'.(globalRegs) s'.(mem) t' /\
             s'.(threads) = pre ++ t' :: post
-    | StepOfEvent e =>
+    | StepOfDevice d e =>
         s'.(threads) = s.(threads) /\
-          ext e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem))
+          device d e s.(globalRegs) s.(mem) = (s'.(globalRegs), s'.(mem))
+    | StepOfSpillMem => StepSpillMem s s'
     end.
 
   Lemma StepLabelled_Step l s s' : StepLabelled l s s' -> Step s s'.
   Proof.
-    destruct l as [n | e].
+    destruct l as [n | d e |].
     - intros (pre & t & t' & post & _ & hs & hstep & hs'). left.
       exists pre, t, t', post. split; [exact hs | split; [exact hstep | exact hs']].
-    - intros (hthr & hext). right. split; [exact hthr |]. exists e. exact hext.
+    - intros (hthr & hstep). right. left. split; [exact hthr |]. exists d, e. exact hstep.
+    - intros hcs. right. right. exact hcs.
+  Qed.
+
+  Lemma label_cases l : (exists n, l = StepOfThread n) \/ (forall n, l <> StepOfThread n).
+  Proof.
+    destruct l as [n | d e |]; [left; exists n; reflexivity | right; intros n h; discriminate h
+                               | right; intros n h; discriminate h].
+  Qed.
+
+  (* A step that is not a step of a thread is an external event *)
+  Lemma external_label l s s' :
+    (forall n, l <> StepOfThread n) -> StepLabelled l s s' -> StepExternal s s'.
+  Proof.
+    destruct l as [n | d e |]; intros hl hstep.
+    - destruct (hl n eq_refl).
+    - left. split; [exact (proj1 hstep) | exists d, e; exact (proj2 hstep)].
+    - right. exact hstep.
   Qed.
 
   (* The states sA and sB are the same except for the n-th thread
@@ -832,40 +872,44 @@ Section ThreadConfidentiality.
       f_equal. pose proof (hnth 0 ltac:(lia)) as h. simpl in h. congruence.
   Qed.
 
-  (* Take two states that differ only in one thread (its registers and
-     its memory) and in spill memory (SameExceptThread). Then the external event e from sA
-     is also a step from sB, and the new states again differ only
-     there.
+  (* Take two states that differ only in one thread's state and in spill
+     memory (SameExceptThread). Then an external event l from sA is also
+     a step from sB, and the new states again differ only there.
 
-     So an external step does not depend on a thread's registers or
-     memory. It is where ExtValid's last part is used. Of the invariant,
-     only MemOk of sA is needed: with it, what the event can reach is
-     shared memory. *)
-  Theorem external_confidentiality opre oj opost e sA sB sA' :
+     So an external event does not depend on a thread's state. This is
+     where DeviceValid's last part is used. Of the invariant, only MemOk
+     of sA is needed: with it, what a device can reach is shared
+     memory. *)
+  Theorem external_confidentiality opre oj opost l sA sB sA' :
     owns = opre ++ oj :: opost ->
     MemOk owns sA.(mem) ->
     SameExceptThread (length opre) oj sA sB ->
-    StepLabelled (StepOfEvent e) sA sA' ->
-    exists sB', StepLabelled (StepOfEvent e) sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
+    (forall n, l <> StepOfThread n) ->
+    StepLabelled l sA sA' ->
+    exists sB', StepLabelled l sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
-    intros hsplit hmem (hthr & hg & hsame) (hthrA & hext).
-    assert (hdev : forall a, SharedAddr owns a -> outsideThread oj a = true).
-    { intros a [hsp hall].
-      unfold outsideThread. rewrite hsp, (hall oj (this_In _ _ _ _ hsplit)). reflexivity. }
-    assert (hns : forall a, outsideThread oj a = true -> spillMem a = false).
-    { intros a ha. unfold outsideThread in ha. apply andb_true_iff in ha.
-      apply negb_true_iff. exact (proj2 ha). }
-    destruct (ext_transfer (outsideThread oj) e _ _ sB.(mem) _ _ hmem hdev hns hsame hext)
-      as (mB' & hextB & hsameB).
-    - exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := sB.(threads) |}.
+    intros hsplit hmem (hthr & hg & hsame) hl hstep. destruct l as [n | d e |].
+    - destruct (hl n eq_refl).
+    - destruct hstep as (hthrA & hstep).
+      assert (hsh : forall a, SharedAddr owns a -> outsideThread oj a = true).
+      { intros a [hsp hall].
+        unfold outsideThread. rewrite hsp, (hall oj (this_In _ _ _ _ hsplit)). reflexivity. }
+      destruct (device_transfer (outsideThread oj) d e _ _ sB.(mem) _ _ hmem hsh hsame hstep)
+        as (mB' & hstepB & hsameB).
+      exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := sB.(threads) |}.
       split; [split; [reflexivity |] | split; [| split; [reflexivity | exact hsameB]]].
-      + simpl. rewrite hg. exact hextB.
+      + simpl. rewrite hg. exact hstepB.
       + simpl. rewrite hthrA. exact hthr.
+    - destruct hstep as (hthrA & hgA & hso).
+      destruct (spill_mem_transfer _ _ _ _ _ hso hsame) as (mB' & hsoB & hsameB).
+      exists {| mem := mB'; globalRegs := sB.(globalRegs); threads := sB.(threads) |}.
+      split; [split; [reflexivity | split; [reflexivity | exact hsoB]] |].
+      split; [simpl; rewrite hthrA; exact hthr |]. split; [exact (eq_trans hg (eq_sym hgA)) | exact hsameB].
   Qed.
 
-  (* Take two states that differ only in the thread with entry oj (its
-     registers and its memory) and in spill memory (SameExceptThread),
-     where sA satisfies the invariant. Take a step l from sA that is not a step of that
+  (* Take two states that differ only in the state of the thread with
+     entry oj and in spill memory (SameExceptThread), where sA satisfies
+     the invariant. Take a step l from sA that is not a step of that
      thread: a step of another thread, or an external event. Then l is
      also a step from sB, and the new states again differ only there.
 
@@ -878,8 +922,9 @@ Section ThreadConfidentiality.
     StepLabelled l sA sA' ->
     exists sB', StepLabelled l sB sB' /\ SameExceptThread (length opre) oj sA' sB'.
   Proof.
-    intros hsplit hinv hsameS hne hstepL. destruct l as [n | e].
-    2: exact (external_confidentiality opre oj opost e sA sB sA' hsplit (proj1 (proj2 hinv)) hsameS hstepL).
+    intros hsplit hinv hsameS hne hstepL. destruct l as [n | d e |].
+    2, 3: refine (external_confidentiality opre oj opost _ sA sB sA' hsplit (proj1 (proj2 hinv)) hsameS
+                    _ hstepL); intros n h; discriminate h.
     destruct hinv as (hown & hmem & hthreads).
     destruct hsameS as (hthr & hg & hsame).
     destruct hstepL as (pre & t & t' & post & hlen & hs & hstep & hs').
@@ -918,9 +963,9 @@ Section ThreadConfidentiality.
   | RunDone s : Run [] s s
   | RunStep l ls s s1 s' : StepLabelled l s s1 -> Run ls s1 s' -> Run (l :: ls) s s'.
 
-  (* Take two states that differ only in the thread with entry oj (its
-     registers and its memory) and in spill memory (SameExceptThread),
-     where sA satisfies the invariant. Take a run from sA in which that thread does not
+  (* Take two states that differ only in the state of the thread with
+     entry oj and in spill memory (SameExceptThread), where sA satisfies
+     the invariant. Take a run from sA in which that thread does not
      step. Then the same run (the same threads stepping in the same
      order, and the same external events) can be taken from sB, and the
      final states again differ only there.
@@ -930,7 +975,7 @@ Section ThreadConfidentiality.
      and memory, shared memory, and globalRegs.
 
      That thread must not step otherwise it may write what it has to shared
-     memory (which is its own choice). *)
+     memory. *)
   Theorem thread_noninterference opre oj opost ls sA sB sA' :
     owns = opre ++ oj :: opost ->
     ThreadInvariant owns sA ->
@@ -946,7 +991,7 @@ Section ThreadConfidentiality.
         as (sB1 & hstepB & hsame1).
       { intros ->. apply hnot. left. reflexivity. }
       destruct (ih sB1) as (sB' & hrunB & hsame').
-      + exact (thread_invariant_preserved owns layoutOk execValid sysValid extValid _ _ hinv
+      + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
                  (StepLabelled_Step _ _ _ hstep)).
       + exact hsame1.
       + intros h. apply hnot. right. exact h.

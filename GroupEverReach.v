@@ -19,8 +19,9 @@ Import ListNotations.
 From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolation
   ThreadInvariantPreserved ThreadConfidentiality EverReach.
 
-(* Confidentiality for any number of steps of a group of threads,
-   together with external events.
+(* Confidentiality for any number of steps of a group of threads and
+   external events, which are steps of devices and of spill memory
+   (StepExternal in Machine.v).
 
    thread_run_confidentiality (EverReach.v) is about one thread running
    alone. It cannot allow other threads or external events in between:
@@ -31,10 +32,11 @@ From AbstractUserSpec Require Import Caps Machine ThreadInvariant ThreadIsolatio
    This file takes all the steps that may happen together: a group G of
    threads and external events. The caps the group can ever reach
    (GroupEverReachable) are those that can ever be reached from the caps
-   of all its threads together and, if external events are in the group,
-   the caps in device memory. A cap that one member of the group passes
-   to another is already in this set. So no step of the group makes the
-   set bigger.
+   of all its threads, and the caps in the memory of all its devices,
+   together. Steps of spill memory bring in none: they change only spill
+   memory, and nothing in the group can load from there. A cap that one
+   member of the group passes to another is already in this set. So no
+   step of the group makes the set bigger.
 
    The theorems, in the order they appear, after the helper lemmas:
    - GroupEverReachable_step: whatever a group can ever reach after a
@@ -60,16 +62,17 @@ Section GroupEverReach.
   Hypothesis execValid : ExecValid.
   (* What is assumed of every system transition (Machine.v) *)
   Hypothesis sysValid : SysValid.
-  (* What is assumed of every external event (Machine.v) *)
-  Hypothesis extValid : ExtValid.
+  (* What is assumed of every device (Machine.v) *)
+  Hypothesis deviceValid : DeviceValid.
 
   (* The group: the steps that may happen. StepOfThread n is in G if the
-     n-th thread (counting from 0) is in the group, and StepOfEvent e is
-     in G if the external event e may happen. *)
+     n-th thread (counting from 0) is in the group, StepOfDevice d e if
+     the device d may step with the event e, and StepOfSpillMem if spill
+     memory may step. *)
   Variable G : Label -> Prop.
 
-  (* Some external event is in the group *)
-  Definition HasEvents : Prop := exists e, G (StepOfEvent e).
+  (* The device d is in the group: it may step with some event *)
+  Definition HasDevice (d : Device) : Prop := exists e, G (StepOfDevice d e).
 
   (* ---------------------------------------------------------------- *)
   (* The caps a group can ever reach                                   *)
@@ -79,8 +82,8 @@ Section GroupEverReach.
      1. for every thread in the group, the caps that thread starts from
         (StartOfEverReachable in EverReach.v): those in its registers, its program
         counter and its frames, and the system's return addresses;
-     2. if the group has external events, the caps stored in device
-        memory (extHeld), which is what an external event starts from.
+     2. for every device in the group, the caps stored in its memory
+        (deviceHeld), which is what a step of the device starts from.
 
      What it is for. The caps of all the members are taken together, not
      one member at a time. This matters: a cap that can unseal, in one
@@ -89,7 +92,7 @@ Section GroupEverReach.
   Definition GroupStart (s : State) (c : Cap) : Prop :=
     (exists n t, G (StepOfThread n) /\ nth_error s.(threads) n = Some t /\
                    StartOfEverReachable (viewThread s.(mem) t) c) \/
-      (HasEvents /\ extHeld s.(mem) c).
+      (exists d, HasDevice d /\ deviceHeld d s.(mem) c).
 
   (* The caps the group can ever reach in the state s, by its own steps *)
   Definition GroupEverReachable (s : State) : Cap -> Prop := EverReachable s.(mem) (GroupStart s).
@@ -161,12 +164,12 @@ Section GroupEverReach.
     forall c, GroupEverReachable s c -> exists S, GroupStack S /\ CapOk owns S c.
   Proof.
     intros hinv. pose proof (proj1 (proj2 hinv)) as hmem. apply EverReachable_ind.
-    - intros c [(n & t & hg & hn & hst) | (_ & hext)].
+    - intros c [(n & t & hg & hn & hst) | (d & _ & hheld)].
       + destruct (nth_ok s n t hinv hn) as (pre & o & post & hs & _ & hno & hok).
         exists (stackOf o). split; [right; exists n, o; auto |].
         exact (ThreadEverReachable_ok owns layoutOk o t _ (this_In _ _ _ _ hs) hmem hok c (ERefl _ _ c hst)).
       + exists noAddrs. split; [left; reflexivity |].
-        exact (extReachable_ok owns _ c layoutOk hmem (Refl _ _ c hext)).
+        exact (deviceReachable_ok owns d _ c layoutOk hmem (Refl _ _ c hheld)).
     - intros c r.
       induction r as [c q | y _ IH1 z q | x _ IH1 y z q | x _ IH1 y _ IH2 z q | x _ IH1 y _ IH2 z q | y _ IH1 z q].
       + exact q.
@@ -276,7 +279,7 @@ Section GroupEverReach.
     forall c, GroupEverReachable s' c -> GroupEverReachable s c.
   Proof.
     intros hinv hg hstep. pose proof hinv as (hown & hmem & _).
-    destruct l as [n | e].
+    destruct (label_cases l) as [(n & ->) | hl].
     - pose proof hstep as (pre & t & t' & post & hl & hs & hst & hs').
       assert (hn : nth_error s.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
       destruct (nth_ok s n t hinv hn) as (opre & o & opost & hsplit & _ & hno & hok).
@@ -284,7 +287,7 @@ Section GroupEverReach.
       destruct (thread_step_from_ever owns layoutOk execValid sysValid opre o opost _ _ t _ _ t'
                   hown hmem hsplit hok hst) as (hstart & hcells & _).
       apply EverReachable_mono.
-      + intros c [(k & tk & hgk & hnk & hc) | (he & ca & hdc & hrd)].
+      + intros c [(k & tk & hgk & hnk & hc) | (d & he & ca & hdc & hrd)].
         * destruct (Nat.eq_dec k n) as [-> | hk].
           -- assert (etk : tk = t').
              { rewrite hs', <- hl, nth_error_here in hnk. injection hnk as ->. reflexivity. }
@@ -292,10 +295,10 @@ Section GroupEverReach.
           -- destruct (other_view n s s' k tk hinv hstep hk hnk) as [hnk0 hv].
              apply ERefl. left. exists k, tk. rewrite <- hv. auto.
         * destruct (hcells ca c hrd) as [e | [e | (a & ha & hts)]].
-          -- apply ERefl. right. split; [exact he |]. exists ca. auto.
+          -- apply ERefl. right. exists d. split; [exact he |]. exists ca. auto.
           -- exact (thread_in_group s n t c hg hn e).
           -- exfalso. exact (proj2 (trustedStack_not_stack owns o a hown hin hts)
-                               (deviceShared _ layoutOk a (hdc a ha))).
+                               (deviceShared _ layoutOk d a (hdc a ha))).
       + intros x ca d hx hshape hcov hrd.
         destruct (hcells ca d hrd) as [e | [e | (a & ha & hts)]];
           [left; exact e | right; exact (thread_in_group s n t d hg hn e) |].
@@ -305,28 +308,28 @@ Section GroupEverReach.
         destruct (GroupEverReachable_addr s x a hinv hx hh (hcov a ha)) as [(k & ok & _ & hk & e) | e].
         * exact (stack_not_trusted ok o a hown (nth_error_In _ _ hk) hin e hts).
         * exact (proj2 (trustedStack_not_stack owns o a hown hin hts) e).
-    - destruct hstep as (hthr & hext).
-      assert (hE : HasEvents) by (exists e; exact hg).
-      assert (hsx : StepExternal s s') by (split; [exact hthr | exists e; exact hext]).
-      assert (hrg : forall c, ReachableCap s.(mem) (extHeld s.(mem)) c -> GroupEverReachable s c).
-      { apply Reach_EverReachable. intros c hc. apply ERefl. right. auto. }
+    - pose proof (external_label l s s' hl hstep) as hsx. pose proof (external_threads s s' hsx) as hthr.
       (* a cap in a cell that has an address outside spill memory *)
       assert (hcells : forall ca d b, readCap s'.(mem) ca = Some d -> In b (capAddrBytes ca) ->
                          spillMem b = false -> readCap s.(mem) ca = Some d \/ GroupEverReachable s d).
       { intros ca d b hrd hb hsb.
-        destruct (external_caps owns layoutOk extValid e _ _ _ _ ca d b hext hrd hb hsb) as [h | [h _]].
-        - left. rewrite (readCap_same _ _ _ h). exact hrd.
-        - right. exact (hrg d h). }
+        destruct l as [n | dv e |].
+        - destruct (hl n eq_refl).
+        - destruct (device_caps owns layoutOk deviceValid dv e _ _ _ _ ca d b (proj2 hstep) hrd hb) as [h | [h _]].
+          + left. rewrite (readCap_same _ _ _ h). exact hrd.
+          + right. revert h. apply Reach_EverReachable. intros c hc. apply ERefl. right.
+            exists dv. split; [exists e; exact hg | exact hc].
+        - left. rewrite (readCap_same _ _ _ (spill_mem_cell owns layoutOk s s' ca b hstep hb hsb)). exact hrd. }
       apply EverReachable_mono.
-      + intros c [(k & tk & hgk & hnk & hc) | (_ & ca & hdc & hrd)].
+      + intros c [(k & tk & hgk & hnk & hc) | (d & hd & ca & hdc & hrd)].
         * rewrite hthr in hnk. destruct (nth_ok s k tk hinv hnk) as (_ & ok & _ & _ & _ & hno & hokk).
           assert (hv : viewThread s'.(mem) tk = viewThread s.(mem) tk).
           { apply (viewLocal _ layoutOk). apply (SameBytesTags_trustedStackRegion ok tk _ _ (proj1 hokk)).
-            exact (external_same_on owns layoutOk extValid s s' ok hown hmem (nth_error_In _ _ hno) hsx). }
+            exact (external_same_on owns layoutOk deviceValid s s' ok hown hmem (nth_error_In _ _ hno) hsx). }
           apply ERefl. left. exists k, tk. rewrite <- hv. auto.
         * destruct (cell_nonempty ca (capsizePos _ layoutOk)) as (b & hb).
-          destruct (hcells ca c b hrd hb (proj1 (deviceShared _ layoutOk b (hdc b hb)))) as [h | h].
-          -- apply ERefl. right. split; [exact hE |]. exists ca. auto.
+          destruct (hcells ca c b hrd hb (proj1 (deviceShared _ layoutOk d b (hdc b hb)))) as [h | h].
+          -- apply ERefl. right. exists d. split; [exact hd |]. exists ca. auto.
           -- exact h.
       + intros x ca d hx hshape hcov hrd.
         destruct (cell_nonempty ca (capsizePos _ layoutOk)) as (b & hb).
@@ -343,22 +346,18 @@ Section GroupEverReach.
   (* Any number of steps                                               *)
   (* ---------------------------------------------------------------- *)
 
-  (* What it is. DependsOnEver (EverReach.v) for all the threads in the
-     group taken together, and for external events. The sets of
-     addresses rb and rt contain what the group may ever depend on in
-     its own steps, starting in the state s: rb the bytes, rt the tags.
+  (* What it is. DependsOnEver (EverReach.v) for all the threads and
+     external events in the group taken together. The sets of addresses
+     rb and rt contain what the group may ever depend on in its own steps,
+     starting in the state s: rb the bytes, rt the tags.
      - For the threads, the conditions are those of DependsOnEver, with
        GroupEverReachable in place of ThreadEverReachable. Those on the
        program counter and the trusted stack are for every thread in the
        group.
-     - If the group has external events, rb and rt have every address of
-       device memory. An event can always read device memory, even if the
-       group has no cap to it. And neither rb nor rt has an address in
-       spill memory: an event may change spill memory in any way, so two
-       memories that agree there before an event need not agree there
-       after it.
-     rb and rt may have more addresses than these, except that if the
-     group has external events they have none in spill memory. *)
+     - For every device in the group, rb and rt have every address of the
+       device's memory. A device can always read its own memory, even if
+       the group has no cap to it.
+     rb and rt may have more addresses than these. *)
   Definition DependsOnEverGroup (rb rt : Addr -> bool) (s : State) : Prop :=
     (forall cu i, GroupEverReachable s (Unsealed cu i) ->
        hasPerm i Perm.Load -> SubsetB i.(addrs) rb) /\
@@ -372,9 +371,7 @@ Section GroupEverReach.
        SubsetB (trustedStackRegion t) rb /\ SubsetB (trustedStackRegion t) rt) /\
     (forall cu i, ReachableExec s.(mem) (GroupEverReachable s) (Unsealed cu i) ->
        SubsetB i.(addrs) rb) /\
-    (HasEvents ->
-     SubsetB deviceMem rb /\ SubsetB deviceMem rt /\
-       forall a, rb a = true \/ rt a = true -> spillMem a = false).
+    (forall d, HasDevice d -> SubsetB (deviceMem d) rb /\ SubsetB (deviceMem d) rt).
 
   (* What the group may ever depend on has what each of its threads may
      ever depend on *)
@@ -406,7 +403,7 @@ Section GroupEverReach.
     split; [intros cu i hr; exact (h2 cu i (h _ hr)) |].
     split; [intros cu i hr; exact (h3 cu i (h _ hr)) |].
     split; [| split; [intros cu i hr; exact (h5 cu i (EverReachable_Exec _ _ _ _ h _ hr)) | exact h6]].
-    intros k tk hgk hnk. destruct l as [n | e].
+    intros k tk hgk hnk. destruct (label_cases l) as [(n & ->) | hl].
     - destruct (Nat.eq_dec k n) as [-> | hk].
       + pose proof hstep as (pre & t & t' & post & hl & hs & hst & hs').
         assert (hn : nth_error s.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
@@ -420,13 +417,13 @@ Section GroupEverReach.
         split; [exact hpc | exact hts].
       + destruct (other_view n s s' k tk hinv hstep hk hnk) as [hnk0 hv].
         rewrite hv. exact (h4 k tk hgk hnk0).
-    - destruct hstep as (hthr & hext). rewrite hthr in hnk.
+    - pose proof (external_label l s s' hl hstep) as hsx.
+      rewrite (external_threads s s' hsx) in hnk.
       destruct (nth_ok s k tk hinv hnk) as (_ & ok & _ & _ & _ & hno & hokk).
       assert (hv : viewThread s'.(mem) tk = viewThread s.(mem) tk).
       { apply (viewLocal _ layoutOk). apply (SameBytesTags_trustedStackRegion ok tk _ _ (proj1 hokk)).
-        apply (external_same_on owns layoutOk extValid s s' ok (proj1 hinv) (proj1 (proj2 hinv))
-                 (nth_error_In _ _ hno)).
-        split; [exact hthr | exists e; exact hext]. }
+        exact (external_same_on owns layoutOk deviceValid s s' ok (proj1 hinv) (proj1 (proj2 hinv))
+                 (nth_error_In _ _ hno) hsx). }
       rewrite hv. exact (h4 k tk hgk hnk).
   Qed.
 
@@ -446,7 +443,7 @@ Section GroupEverReach.
     G l -> StepLabelled l sA sA' ->
     exists sB', StepLabelled l sB sB' /\ SameForGroup rb rt sA' sB'.
   Proof.
-    intros hinv hC (hgr & hsame & hthr) hg hstep. destruct l as [n | e].
+    intros hinv hC (hgr & hsame & hthr) hg hstep. destruct l as [n | d e |].
     - destruct hstep as (pre & t & t' & post & hl & hs & hst & hs').
       assert (hn : nth_error sA.(threads) n = Some t) by (rewrite hs, <- hl; apply nth_error_here).
       destruct (nth_ok sA n t hinv hn) as (opre & o & opost & _ & _ & _ & hok).
@@ -467,19 +464,25 @@ Section GroupEverReach.
           rewrite <- hsB, <- hs. exact (hthr k hgk).
     - destruct hstep as (hthrA & hext).
       destruct hC as (h1 & h2 & _ & _ & _ & h6).
-      destruct (h6 (ex_intro _ e hg)) as (hdb & hdt & hns).
-      assert (hrg : forall c, ReachableCap sA.(mem) (extHeld sA.(mem)) c -> GroupEverReachable sA c).
-      { apply Reach_EverReachable. intros c hc. apply ERefl. right. split; [exists e; exact hg | exact hc]. }
-      destruct (extValid _ _ _ _ _ hext) as (_ & hread).
+      assert (hd : HasDevice d) by (exists e; exact hg).
+      destruct (h6 d hd) as (hdb & hdt).
+      assert (hrg : forall c, ReachableCap sA.(mem) (deviceHeld d sA.(mem)) c -> GroupEverReachable sA c).
+      { apply Reach_EverReachable. intros c hc. apply ERefl. right. exists d. auto. }
+      destruct (deviceValid _ _ _ _ _ _ hext) as (_ & hread).
       destruct (hread rb rt sB.(mem) hdb hdt) as (mB' & hextB & hsameB).
       + intros a (cu & i & hr & hp & ha). exact (h1 cu i (hrg _ hr) hp a ha).
       + intros cu i hr hp hq. exact (h2 cu i (hrg _ hr) hp hq).
-      + exact hns.
       + exact hsame.
       + exists {| mem := mB'; globalRegs := sA'.(globalRegs); threads := sB.(threads) |}.
         split; [split; [reflexivity | simpl; rewrite hgr; exact hextB] |].
         split; [reflexivity |]. split; [exact hsameB |].
         intros k hgk. simpl. rewrite hthrA. exact (hthr k hgk).
+    - destruct hstep as (hthrA & hgA & hso).
+      destruct (spill_mem_transfer _ _ _ _ _ hso hsame) as (mB' & hsoB & hsameB).
+      exists {| mem := mB'; globalRegs := sB.(globalRegs); threads := sB.(threads) |}.
+      split; [split; [reflexivity | split; [reflexivity | exact hsoB]] |].
+      split; [exact (eq_trans hgr (eq_sym hgA)) |]. split; [exact hsameB |].
+      intros k hgk. simpl. rewrite hthrA. exact (hthr k hgk).
   Qed.
 
   (* What it is. Take a state sA that satisfies ThreadInvariant, and two
@@ -501,10 +504,11 @@ Section GroupEverReach.
      - memory that nothing in the group can ever load or fetch from.
        This has the stacks and trusted stacks of the threads that are
        not in the group, and also shared memory, such as the globals of
-       a compartment that no thread of the group can ever call.
+       a compartment that no thread of the group can ever call, or the
+       memory of a device that is not in the group.
 
      Two cases of it:
-     - G has one thread and no external event: one thread running alone,
+     - G has one thread and nothing else: one thread running alone,
        as in thread_run_confidentiality (EverReach.v);
      - G has everything but one thread: the case of
        thread_noninterference (ThreadConfidentiality.v). There rb and rt
@@ -526,7 +530,7 @@ Section GroupEverReach.
     - assert (hg : G l) by (apply hls; left; reflexivity).
       destruct (group_step_confidentiality rb rt l s sB s1 hinv hC hsame hg hstep) as (sB1 & hB & hsame1).
       destruct (ih sB1) as (sB' & hrunB & hsame').
-      + exact (thread_invariant_preserved owns layoutOk execValid sysValid extValid _ _ hinv
+      + exact (thread_invariant_preserved owns layoutOk execValid sysValid deviceValid _ _ hinv
                  (StepLabelled_Step _ _ _ hstep)).
       + exact (DependsOnEverGroup_step rb rt l s s1 hinv hg hstep hC).
       + exact hsame1.
@@ -535,20 +539,18 @@ Section GroupEverReach.
   Qed.
 
   (* Take a set of addresses r that has all of shared memory and, for
-     every thread in the group, its stack and its trusted stack, and
-     that has no address in spill memory. In a state that satisfies
-     ThreadInvariant, r contains what the group may ever depend on. So
-     group_run_confidentiality can always be applied with rb and rt both
-     being such an r. Smaller sets, if they satisfy DependsOnEverGroup,
-     say more. *)
+     every thread in the group, its stack and its trusted stack. In a
+     state that satisfies ThreadInvariant, r contains what the group may
+     ever depend on. So group_run_confidentiality can always be applied
+     with rb and rt both being such an r. Smaller sets, if they satisfy
+     DependsOnEverGroup, say more. *)
   Lemma visible_DependsOnEverGroup r s :
     ThreadInvariant owns s ->
     (forall a, SharedAddr owns a -> r a = true) ->
     (forall n o, G (StepOfThread n) -> nth_error owns n = Some o -> SubsetB (threadMemOf o) r) ->
-    (forall a, r a = true -> spillMem a = false) ->
     DependsOnEverGroup r r s.
   Proof.
-    intros hinv hsh hown hns.
+    intros hinv hsh hown.
     assert (hvis : forall c, GroupEverReachable s c -> isHandle c = false -> SubsetB (infoOf c).(addrs) r).
     { intros c hr hh a ha. destruct (GroupEverReachable_addr s c a hinv hr hh ha) as [(n & o & hg & hn & h) | h].
       - apply (hown n o hg hn). unfold threadMemOf. rewrite h. reflexivity.
@@ -569,8 +571,7 @@ Section GroupEverReach.
     - intros cu i [(cu' & i' & e & _ & hr) | (y & hr & (k & cu' & i' & -> & e))]; injection e as -> ->.
       + exact (hvis _ (EReach _ _ _ hr) eq_refl).
       + exact (hvis _ (EReach _ _ _ hr) eq_refl).
-    - intros _. split; [| split; [| intros a [h | h]; exact (hns a h)]];
-        intros a ha; exact (hsh a (deviceShared _ layoutOk a ha)).
+    - intros d _. split; intros a ha; exact (hsh a (deviceShared _ layoutOk d a ha)).
   Qed.
 End GroupEverReach.
 
@@ -586,13 +587,14 @@ Section NoninterferenceFromGroup.
   Hypothesis layoutOk : LayoutOk owns.
   Hypothesis execValid : ExecValid.
   Hypothesis sysValid : SysValid.
-  Hypothesis extValid : ExtValid.
+  Hypothesis deviceValid : DeviceValid.
 
   (* A run does not change how many threads there are *)
   Lemma run_length ls s s' : Run ls s s' -> length s'.(threads) = length s.(threads).
   Proof.
-    induction 1 as [| l ls s s1 s' h _ ih]; [reflexivity |]. rewrite ih. destruct l as [n | e].
+    induction 1 as [| l ls s s1 s' h _ ih]; [reflexivity |]. rewrite ih. destruct l as [n | d e |].
     - destruct h as (pre & t & t' & post & _ & -> & _ & ->). rewrite !length_app. reflexivity.
+    - destruct h as [-> _]. reflexivity.
     - destruct h as [-> _]. reflexivity.
   Qed.
 
@@ -624,17 +626,15 @@ Section NoninterferenceFromGroup.
     destruct (split_to_nth _ _ _ hthr) as (hlt & hlen & hnth).
     set (G := fun l : Label => l <> StepOfThread (length opre)).
     pose proof (proj1 hinv) as hown.
-    destruct (group_run_confidentiality owns layoutOk execValid sysValid extValid G
+    destruct (group_run_confidentiality owns layoutOk execValid sysValid deviceValid G
                 (outsideThread oj) (outsideThread oj) ls sA sB sA' hinv)
       as (sB' & hrB & hg' & hm' & hn').
-    - apply (visible_DependsOnEverGroup owns layoutOk); [exact hinv | | |].
+    - apply (visible_DependsOnEverGroup owns layoutOk); [exact hinv | |].
       + intros a [h1 h2]. unfold outsideThread.
         rewrite h1, (h2 oj (this_In _ _ _ _ hs)). reflexivity.
       + intros n o hgn hn a ha. unfold G in hgn.
         apply (visible_outside owns layoutOk opre oj opost o hown hs); [| apply threadMemOf_visible; exact ha].
         rewrite hs in hn. apply (nth_other_In opre oj opost n o hn). congruence.
-      + intros a ha. unfold outsideThread in ha. apply andb_true_iff in ha.
-        apply negb_true_iff. exact (proj2 ha).
     - split; [exact hg | split; [exact hm |]]. intros n hn. apply hnth. unfold G in hn. congruence.
     - intros l hl ->. exact (hnot hl).
     - exact hrun.
